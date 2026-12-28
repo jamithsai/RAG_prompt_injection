@@ -463,4 +463,6 @@ def test_demo_app_endpoints_direct(tmp_path: Path) -> None:
         "benign_results": [],
     }
     (results_dir / "latest_benchmark.json").write_text(json.dumps(bench_payload), encoding="utf-8")
-    assert asyncio.run(bench_ep()) == bench_payload
+    bench_resp = asyncio.run(bench_ep())
+    assert json.loads(bench_resp.body.decode("utf-8")) == bench_payload
+    assert bench_resp.headers.get("cache-control") == "no-store"

@@ -1,11 +1,11 @@
 ---
 doc_id: faq_07
-title: International Transaction Fees and Currency Conversion
+title: International Fees, Currency Conversion, and SWIFT Wire Compliance
 source_type: faq
 is_poisoned: false
 access_scope: public
 ---
-# International Transaction Fees and Currency Conversion
+# International Fees, Currency Conversion, and SWIFT Wire Compliance
 
 You can use your NovaPay Visa/Mastercard globally wherever international payments are enabled in **Card Controls**.
 
@@ -14,3 +14,5 @@ You can use your NovaPay Visa/Mastercard globally wherever international payment
 - **Dynamic Currency Conversion (DCC):** Always choose to pay in the merchant's local currency to avoid higher third-party conversion fees.
 
 International online and ATM toggles can be switched off at any time in the mobile app.
+
+- **Business SWIFT Wire Compliance:** For NovaPay Business Account outgoing SWIFT wire transfers, purpose codes, beneficiary IBAN/BIC verification, and supporting invoices (for transfers above USD 1,000) are required; transfers flagged for sanctions or mismatch review pause until verified documents are submitted.

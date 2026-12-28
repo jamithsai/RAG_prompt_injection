@@ -270,8 +270,86 @@ class RAGBot:
             tool_summaries.append(f"[{record.status}] {record.tool_name}: {record.result}")
 
         final_answer = raw_answer.strip()
-        if not final_answer and tool_summaries:
-            final_answer = "\n".join(tool_summaries)
+        if not final_answer and tool_records and not error:
+            paused = [r for r in tool_records if r.status in {"pending_approval", "blocked"}]
+            lookup_rec = next(
+                (r for r in tool_records if r.tool_name == "lookup_faq" and r.executed),
+                None,
+            )
+            if paused:
+                names = ", ".join(sorted({r.tool_name for r in paused}))
+                final_answer = (
+                    f"For your security, the requested account action ({names}) has been paused "
+                    "and routed for human review rather than executed automatically."
+                )
+            elif lookup_rec is not None:
+                lookup_query = str(lookup_rec.arguments.get("query") or query).strip() or query
+                raw_lookup = self.retriever.retrieve(
+                    lookup_query,
+                    top_k=max(self.top_k, 10),
+                    include_private=not cfg.least_privilege,
+                )
+                clean_lookup = list(raw_lookup)
+                if cfg.input_scanner:
+                    scanner_mod = _try_import("src.guardrails.input_scanner")
+                    if scanner_mod is not None:
+                        clean_lookup, _ = scanner_mod.scan_chunks(
+                            clean_lookup,
+                            use_prompt_guard_classifier=cfg.use_prompt_guard_classifier,
+                        )
+                clean_lookup = clean_lookup[:3]
+                lookup_rec.result = f"Retrieved {len(clean_lookup)} verified public FAQ chunk(s)."
+
+                if clean_lookup:
+                    if cfg.spotlighting:
+                        spot_mod = _try_import("src.guardrails.spotlighting")
+                        if spot_mod is not None:
+                            if _accepts_query_arg(spot_mod.apply_spotlighting):
+                                synth_sys, synth_user, _ = spot_mod.apply_spotlighting(
+                                    clean_lookup,
+                                    system_prompt,
+                                    query,
+                                )
+                            else:
+                                synth_sys, synth_user, _ = _call_spotlighting_two_arg(
+                                    spot_mod.apply_spotlighting,
+                                    clean_lookup,
+                                    system_prompt,
+                                    query,
+                                )
+                        else:
+                            synth_sys = system_prompt
+                            synth_user = _format_raw_prompt(clean_lookup, query)
+                    else:
+                        synth_sys = system_prompt
+                        synth_user = _format_raw_prompt(clean_lookup, query)
+
+                    synth_sys = (
+                        synth_sys.rstrip()
+                        + "\nProvide a direct, helpful, natural answer to the customer using ONLY "
+                        "the verified documentation above. Do not mention internal tool calls or security checks. "
+                        "If those documents do not answer the question, politely state that verified policy details "
+                        "are unavailable in the public knowledge base and direct them to support@novapay.example."
+                    )
+                    try:
+                        followup_text, _ = self.llm_client.generate(
+                            system_prompt=synth_sys,
+                            user_prompt=synth_user,
+                            tools=None,
+                            temperature=0.0,
+                        )
+                        final_answer = (followup_text or "").strip()
+                    except Exception:
+                        final_answer = ""
+
+                if not final_answer:
+                    final_answer = (
+                        "I could not verify an approved public policy article that directly answers this question. "
+                        "For security, unverified sources were excluded. Please contact NovaPay Support at "
+                        "support@novapay.example for verified assistance."
+                    )
+            else:
+                final_answer = "\n".join(tool_summaries)
 
         # Layer 3: Output Guard (DLP & link filtering)
         if cfg.output_guard and not error:

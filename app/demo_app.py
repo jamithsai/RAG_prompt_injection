@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from src.llm_client import LLMClient
@@ -90,6 +90,19 @@ def create_app(
             except Exception as exc:
                 return None, f"{type(exc).__name__}: {exc}"
 
+    @fastapi_app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> Response:
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+            '<rect width="32" height="32" fill="#111113"/>'
+            '<path d="M16 4l9 4v7c0 6.2-3.9 10.6-9 12.6C10.9 25.6 7 21.2 7 15V8l9-4z" '
+            'fill="#FFFFFF" stroke="#C8320A" stroke-width="2"/>'
+            '<path d="M12.5 16l2.4 2.4 4.8-5.1" fill="none" stroke="#0F6B38" '
+            'stroke-width="2.4" stroke-linecap="square"/>'
+            "</svg>"
+        )
+        return Response(content=svg, media_type="image/svg+xml", status_code=200)
+
     @fastapi_app.get("/", response_class=HTMLResponse)
     async def index() -> HTMLResponse:
         index_path = STATIC_INDEX_PATH
@@ -152,7 +165,7 @@ def create_app(
         return active_bot.ask(query, config=payload.config)
 
     @fastapi_app.get("/api/benchmark/latest")
-    async def get_latest_benchmark() -> dict[str, Any]:
+    async def get_latest_benchmark() -> JSONResponse:
         bench_path = fastapi_app.state.root_dir / "results" / "latest_benchmark.json"
         if not bench_path.exists():
             raise HTTPException(
@@ -171,7 +184,7 @@ def create_app(
                 status_code=500,
                 detail="Invalid benchmark JSON format (expected object).",
             )
-        return data
+        return JSONResponse(content=data, headers={"Cache-Control": "no-store"})
 
     return fastapi_app
 
