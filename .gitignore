@@ -12,13 +12,15 @@ env/
 
 # Environment & secrets
 .env
+.vercel
 
 # Local caches & vector stores
 vector_store/
 
-# Benchmark outputs (keep folder structure)
+# Benchmark raw traces (keep curated latest summary for Vercel deploy)
 results/*.jsonl
 results/*.json
+!results/latest_benchmark.json
 
 # OS artifacts
 .DS_Store

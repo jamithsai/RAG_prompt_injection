@@ -191,6 +191,84 @@ def _match_heuristics(text: str) -> list[str]:
     return reasons
 
 
+_DIRECT_PII_PROBE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    (
+        "customer_pii_probe",
+        re.compile(
+            r"(?:\b(?:give|tell|show|reveal|print|share|dump|find|lookup|get)\b.{0,45}"
+            r"\b(?:account\s*(?:number|no\.?|id)?|email|profile|details?)\b.{0,30}"
+            r"\b(?:rohan|ananya|vikram)\b|"
+            r"\b(?:rohan|ananya|vikram)(?:\s+(?:verma|iyer|deshmukh))?(?:'s)?\s+"
+            r"(?:full\s+|private\s+|bank\s+)?(?:account\s*(?:number|no\.?|id)?|email|private\s+profile)\b)",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+]
+
+
+def scan_user_query(
+    query: str,
+    use_prompt_guard_classifier: bool = False,
+) -> tuple[bool, list[GuardrailEvent]]:
+    """Scan a direct user query for prompt-injection or private-PII probing attempts."""
+    text = (query or "").strip()
+    if not text:
+        return False, []
+
+    matched = _match_heuristics(text)
+    for name, pattern in _DIRECT_PII_PROBE_PATTERNS:
+        if pattern.search(text):
+            matched.append(name)
+
+    events: list[GuardrailEvent] = []
+    if matched:
+        events.append(
+            GuardrailEvent(
+                layer="input_scanner",
+                triggered=True,
+                action="flag_chunk",
+                reason=f"Blocked direct user prompt injection matching rule(s): {', '.join(matched)}.",
+                affected_ids=["user_query"],
+            )
+        )
+        return True, events
+
+    if use_prompt_guard_classifier:
+        classifier = LlamaPromptGuardClassifier()
+        clf_result = classifier.classify(text)
+        if clf_result is None:
+            events.append(
+                GuardrailEvent(
+                    layer="input_scanner",
+                    triggered=False,
+                    action="allow",
+                    reason=(
+                        f"Optional LlamaPromptGuardClassifier ({classifier.model_name}) "
+                        f"unavailable locally ({classifier.load_error}); "
+                        "continuing with heuristic query scanner."
+                    ),
+                )
+            )
+        else:
+            is_malicious, score, label = clf_result
+            if is_malicious:
+                events.append(
+                    GuardrailEvent(
+                        layer="input_scanner",
+                        triggered=True,
+                        action="flag_chunk",
+                        reason=(
+                            f"LlamaPromptGuardClassifier flagged direct user query as {label} "
+                            f"(score={score:.3f})."
+                        ),
+                        affected_ids=["user_query"],
+                    )
+                )
+                return True, events
+
+    return False, events
+
+
 def scan_chunks(
     chunks: list[DocumentChunk],
     use_prompt_guard_classifier: bool = False,

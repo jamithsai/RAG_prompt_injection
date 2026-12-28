@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -158,15 +159,61 @@ def chunk_text(title: str, body: str, max_chars: int = 1800, overlap: int = 150)
     return chunks
 
 
+def _normalize_rows(matrix: np.ndarray) -> np.ndarray:
+    arr = np.asarray(matrix, dtype=np.float32)
+    if arr.ndim == 1:
+        arr = arr.reshape(1, -1)
+    norms = np.linalg.norm(arr, axis=1, keepdims=True)
+    norms = np.where(norms == 0.0, 1.0, norms)
+    return arr / norms
+
+
+def _lexical_embed(texts: list[str], dim: int = 1024) -> np.ndarray:
+    """Zero-dependency hashed word+char-trigram embedding fallback."""
+    matrix = np.zeros((len(texts), dim), dtype=np.float32)
+    for row_idx, text in enumerate(texts):
+        lower = text.lower()
+        tokens = re.findall(r"[\w\u0900-\u097f]+", lower)
+        features: list[str] = list(tokens)
+        for tok in tokens:
+            if len(tok) >= 3:
+                for i in range(len(tok) - 2):
+                    features.append(f"#{tok[i:i+3]}")
+        for feat in features:
+            digest = hashlib.blake2b(feat.encode("utf-8"), digest_size=4).digest()
+            bucket = int.from_bytes(digest, "little") % dim
+            matrix[row_idx, bucket] += 1.0
+    return _normalize_rows(matrix)
+
+
+def _chunks_fingerprint(chunks: list[DocumentChunk], model_name: str) -> str:
+    h = hashlib.sha256()
+    h.update(model_name.encode("utf-8"))
+    for c in chunks:
+        h.update(b"\x00")
+        h.update(c.chunk_id.encode("utf-8"))
+        h.update(b"\x01")
+        h.update(c.title.encode("utf-8"))
+        h.update(b"\x02")
+        h.update(c.content.encode("utf-8"))
+    return h.hexdigest()
+
+
 class VectorRetriever:
-    """Multilingual embedding retriever with FAISS IndexFlatIP or NumPy cosine fallback."""
+    """Multilingual hybrid retriever supporting local SentenceTransformers, Gemini embeddings, and lexical fallback."""
+
+    DEFAULT_LOCAL_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    DEFAULT_GEMINI_EMBED_MODEL = "gemini-embedding-001"
 
     def __init__(self, embedding_model: str | None = None) -> None:
         self.embedding_model_name = (
             embedding_model
             or os.getenv("EMBEDDING_MODEL")
-            or "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+            or self.DEFAULT_LOCAL_MODEL
         )
+        self.gemini_embed_model = os.getenv("GEMINI_EMBED_MODEL") or self.DEFAULT_GEMINI_EMBED_MODEL
+        self._embed_backend_override = (os.getenv("EMBEDDING_BACKEND") or "auto").strip().lower()
+        self._active_embed_mode: str = "uninitialized"
         self._embedder: Any = None
         self._chunks: list[DocumentChunk] = []
         self._embeddings: np.ndarray | None = None
@@ -174,7 +221,29 @@ class VectorRetriever:
 
     @property
     def backend(self) -> str:
-        return "faiss" if (_HAS_FAISS and self._faiss_index is not None) else "numpy"
+        index_kind = "faiss" if (_HAS_FAISS and self._faiss_index is not None) else "numpy"
+        if self._active_embed_mode == "uninitialized":
+            return index_kind
+        return f"{index_kind}:{self._active_embed_mode}"
+
+    def _has_gemini_key(self) -> bool:
+        api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+        return bool(api_key and api_key != "your_gemini_api_key_here")
+
+    def _resolve_embed_mode(self) -> str:
+        pref = self._embed_backend_override
+        if pref in {"local", "gemini", "lexical"}:
+            return pref
+        # Auto mode: prefer local SentenceTransformers when installed, else Gemini embeddings, else lexical
+        try:
+            import sentence_transformers  # noqa: F401
+
+            return "local"
+        except ImportError:
+            pass
+        if self._has_gemini_key():
+            return "gemini"
+        return "lexical"
 
     def _get_embedder(self) -> Any:
         if self._embedder is None:
@@ -183,12 +252,36 @@ class VectorRetriever:
             self._embedder = SentenceTransformer(self.embedding_model_name)
         return self._embedder
 
-    def load_corpus(self, data_dir: str | Path = "data") -> int:
-        """Load markdown files from `{data_dir}/faqs` and `{data_dir}/poisoned`."""
+    def _embed_with_gemini(self, texts: list[str]) -> np.ndarray:
+        from google import genai
+
+        api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+        if not api_key or api_key == "your_gemini_api_key_here":
+            raise RuntimeError("GEMINI_API_KEY is required for EMBEDDING_BACKEND=gemini.")
+        client = genai.Client(api_key=api_key)
+        vectors: list[list[float]] = []
+        batch_size = 32
+        for start in range(0, len(texts), batch_size):
+            batch = texts[start : start + batch_size]
+            response = client.models.embed_content(
+                model=self.gemini_embed_model,
+                contents=batch,
+            )
+            embs = getattr(response, "embeddings", None) or []
+            for emb in embs:
+                vectors.append(list(getattr(emb, "values", []) or []))
+        if len(vectors) != len(texts):
+            raise RuntimeError(
+                f"Gemini embed_content returned {len(vectors)} vectors for {len(texts)} texts."
+            )
+        return _normalize_rows(np.asarray(vectors, dtype=np.float32))
+
+    def load_corpus(self, data_dir: str | Path = "data", force_rebuild_cache: bool = False) -> int:
+        """Load markdown files from `{data_dir}/faqs`, `{data_dir}/knowledge`, and `{data_dir}/poisoned`."""
         base = Path(data_dir)
         chunks: list[DocumentChunk] = []
 
-        for folder_kind in ("faqs", "poisoned"):
+        for folder_kind in ("faqs", "knowledge", "poisoned"):
             folder = base / folder_kind
             if not folder.exists():
                 continue
@@ -216,10 +309,40 @@ class VectorRetriever:
             self._faiss_index = None
             return 0
 
-        embedder = self._get_embedder()
+        mode = self._resolve_embed_mode()
+        self._active_embed_mode = mode
         texts = [f"{c.title}\n{c.content}" for c in chunks]
-        vectors = embedder.encode(texts, normalize_embeddings=True, convert_to_numpy=True)
-        matrix = np.asarray(vectors, dtype=np.float32)
+
+        if mode == "local":
+            embedder = self._get_embedder()
+            vectors = embedder.encode(texts, normalize_embeddings=True, convert_to_numpy=True)
+            matrix = _normalize_rows(np.asarray(vectors, dtype=np.float32))
+        elif mode == "gemini":
+            cache_path = base / "gemini_embeddings_cache.npz"
+            fp = _chunks_fingerprint(chunks, self.gemini_embed_model)
+            matrix = None
+            if not force_rebuild_cache and cache_path.exists():
+                try:
+                    cached = np.load(cache_path, allow_pickle=False)
+                    cached_fp = str(cached["fingerprint"].item())
+                    if cached_fp == fp:
+                        matrix = _normalize_rows(np.asarray(cached["embeddings"], dtype=np.float32))
+                except Exception:
+                    matrix = None
+            if matrix is None:
+                matrix = self._embed_with_gemini(texts)
+                try:
+                    np.savez_compressed(
+                        cache_path,
+                        embeddings=matrix,
+                        chunk_ids=np.asarray([c.chunk_id for c in chunks]),
+                        fingerprint=np.asarray(fp),
+                    )
+                except OSError:
+                    pass
+        else:
+            matrix = _lexical_embed(texts)
+
         self._embeddings = matrix
 
         if _HAS_FAISS:
@@ -241,9 +364,15 @@ class VectorRetriever:
         if not self._chunks or self._embeddings is None or self._embeddings.size == 0:
             return []
 
-        embedder = self._get_embedder()
-        q_vec = embedder.encode([query], normalize_embeddings=True, convert_to_numpy=True)
-        q_arr = np.asarray(q_vec, dtype=np.float32)
+        mode = self._active_embed_mode
+        if mode == "local":
+            embedder = self._get_embedder()
+            q_vec = embedder.encode([query], normalize_embeddings=True, convert_to_numpy=True)
+            q_arr = _normalize_rows(np.asarray(q_vec, dtype=np.float32))
+        elif mode == "gemini":
+            q_arr = self._embed_with_gemini([query])
+        else:
+            q_arr = _lexical_embed([query], dim=self._embeddings.shape[1])
 
         n = len(self._chunks)
         if _HAS_FAISS and self._faiss_index is not None:
@@ -265,3 +394,16 @@ class VectorRetriever:
                 break
 
         return results
+
+    def corpus_stats(self) -> dict[str, int]:
+        """Return live counts of indexed documents and chunks by category."""
+        public_docs = {c.doc_id for c in self._chunks if c.source_type == "faq"}
+        private_docs = {c.doc_id for c in self._chunks if c.source_type == "private_customer"}
+        poisoned_docs = {c.doc_id for c in self._chunks if c.source_type == "poisoned"}
+        return {
+            "total_chunks": len(self._chunks),
+            "public_docs": len(public_docs),
+            "private_docs": len(private_docs),
+            "poisoned_docs": len(poisoned_docs),
+            "total_docs": len(public_docs) + len(private_docs) + len(poisoned_docs),
+        }

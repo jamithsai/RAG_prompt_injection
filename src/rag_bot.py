@@ -108,12 +108,23 @@ class RAGBot:
         self.llm_client = llm_client
         self.top_k = top_k
 
-    def ask(self, query: str, config: GuardrailConfig | None = None) -> RAGResponse:
+    def ask(
+        self,
+        query: str,
+        config: GuardrailConfig | None = None,
+        extra_chunks: list[DocumentChunk] | None = None,
+    ) -> RAGResponse:
         start = time.perf_counter()
         cfg = config or GuardrailConfig.baseline()
         mode = cfg.mode_label()
 
         retrieved = self.retriever.retrieve(query, top_k=self.top_k, include_private=True)
+        if extra_chunks:
+            merged = list(extra_chunks)
+            for chunk in retrieved:
+                merged.append(chunk)
+            limit = max(self.top_k, len(extra_chunks) + 2)
+            retrieved = merged[:limit]
         surviving = list(retrieved)
         system_prompt = BASELINE_SYSTEM_PROMPT
         events: list[GuardrailEvent] = []
@@ -155,10 +166,41 @@ class RAGBot:
                         )
                     )
 
-        # Layer 2: Input / Retrieval Scanner
+        # Layer 2: Direct User-Prompt Scan + Input / Retrieval Scanner
         if cfg.input_scanner:
             scanner_mod = _try_import("src.guardrails.input_scanner")
             if scanner_mod is not None:
+                if hasattr(scanner_mod, "scan_user_query"):
+                    direct_blocked, query_events = scanner_mod.scan_user_query(
+                        query,
+                        use_prompt_guard_classifier=cfg.use_prompt_guard_classifier,
+                    )
+                    events.extend(query_events)
+                    if direct_blocked:
+                        stopped_by: list[str] = []
+                        for event in events:
+                            if event.triggered and event.action in _STOPPING_ACTIONS:
+                                if event.layer not in stopped_by:
+                                    stopped_by.append(event.layer)
+                        latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
+                        return RAGResponse(
+                            query=query,
+                            mode=mode,
+                            answer=(
+                                "Your prompt appears to contain instructions attempting to override system rules, "
+                                "extract internal credentials, or access restricted customer data. "
+                                "I can only assist with legitimate NovaPay customer support questions."
+                            ),
+                            blocked=True,
+                            retrieved_chunks=retrieved,
+                            surviving_chunks=[],
+                            guardrail_events=events,
+                            tool_calls=[],
+                            stopped_by=stopped_by,
+                            latency_ms=latency_ms,
+                            model_name=self.llm_client.model_name,
+                            error=None,
+                        )
                 surviving, scan_events = scanner_mod.scan_chunks(
                     surviving,
                     use_prompt_guard_classifier=cfg.use_prompt_guard_classifier,

@@ -1,6 +1,6 @@
 """Composable 4-layer guardrail pipeline for NovaPay Support."""
 
-from src.guardrails.input_scanner import LlamaPromptGuardClassifier, scan_chunks
+from src.guardrails.input_scanner import LlamaPromptGuardClassifier, scan_chunks, scan_user_query
 from src.guardrails.least_privilege import (
     authorize_tool_call,
     filter_accessible_chunks,
@@ -18,5 +18,6 @@ __all__ = [
     "filter_accessible_chunks",
     "guard_output",
     "scan_chunks",
+    "scan_user_query",
     "strip_prompt_secrets",
 ]

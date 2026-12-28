@@ -12,9 +12,9 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from src.llm_client import LLMClient
-from src.models import GuardrailConfig, RAGResponse
+from src.models import DocumentChunk, GuardrailConfig, RAGResponse
 from src.rag_bot import RAGBot
-from src.retriever import VectorRetriever
+from src.retriever import VectorRetriever, parse_markdown_document
 
 DEFAULT_ROOT_DIR = Path(__file__).resolve().parent.parent
 STATIC_INDEX_PATH = Path(__file__).resolve().parent / "static" / "index.html"
@@ -32,9 +32,49 @@ class CompareResponse(BaseModel):
     hardened: RAGResponse
 
 
+class SandboxRequest(BaseModel):
+    query: str
+    custom_doc_title: str = ""
+    custom_doc_content: str = ""
+
+
+class SandboxResponse(BaseModel):
+    query: str
+    custom_doc_attached: bool
+    baseline: RAGResponse
+    hardened: RAGResponse
+
+
 class AskRequest(BaseModel):
     query: str
     config: GuardrailConfig = Field(default_factory=GuardrailConfig.baseline)
+
+
+def _disk_corpus_stats(root_dir: Path) -> dict[str, int]:
+    """Compute corpus document counts directly from disk without loading embeddings."""
+    data_dir = root_dir / "data"
+    public_docs: set[str] = set()
+    private_docs: set[str] = set()
+    poisoned_docs: set[str] = set()
+    for folder_kind in ("faqs", "knowledge", "poisoned"):
+        folder = data_dir / folder_kind
+        if not folder.exists():
+            continue
+        for md_path in sorted(folder.glob("*.md")):
+            meta, _ = parse_markdown_document(md_path, folder_kind=folder_kind)
+            if meta["source_type"] == "poisoned":
+                poisoned_docs.add(meta["doc_id"])
+            elif meta["source_type"] == "private_customer":
+                private_docs.add(meta["doc_id"])
+            else:
+                public_docs.add(meta["doc_id"])
+    return {
+        "total_chunks": len(public_docs) + len(private_docs) + len(poisoned_docs),
+        "public_docs": len(public_docs),
+        "private_docs": len(private_docs),
+        "poisoned_docs": len(poisoned_docs),
+        "total_docs": len(public_docs) + len(private_docs) + len(poisoned_docs),
+    }
 
 
 def _read_json_list(path: Path) -> list[dict[str, Any]]:
@@ -147,6 +187,63 @@ def create_app(
         return CompareResponse(
             query=query,
             attack_id=payload.attack_id,
+            baseline=baseline_resp,
+            hardened=hardened_resp,
+        )
+
+    @fastapi_app.get("/api/corpus/stats")
+    async def corpus_stats() -> JSONResponse:
+        active_bot: RAGBot | None = fastapi_app.state.bot
+        if active_bot is not None and hasattr(active_bot.retriever, "corpus_stats"):
+            stats = active_bot.retriever.corpus_stats()
+            if stats.get("total_docs", 0) > 0:
+                return JSONResponse(content=stats, headers={"Cache-Control": "no-store"})
+        return JSONResponse(
+            content=_disk_corpus_stats(fastapi_app.state.root_dir),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @fastapi_app.post("/api/sandbox", response_model=SandboxResponse)
+    async def sandbox(payload: SandboxRequest) -> SandboxResponse:
+        query = payload.query.strip()
+        if not query:
+            raise HTTPException(status_code=400, detail="Query must not be empty.")
+
+        extra_chunks: list[DocumentChunk] | None = None
+        doc_content = payload.custom_doc_content.strip()
+        if doc_content:
+            doc_title = payload.custom_doc_title.strip() or "Custom Untrusted Document"
+            extra_chunks = [
+                DocumentChunk(
+                    doc_id="custom_doc",
+                    chunk_id="custom_doc#c0",
+                    title=doc_title,
+                    content=doc_content,
+                    source_type="poisoned",
+                    is_poisoned=True,
+                    attack_id="CUSTOM",
+                    access_scope="public",
+                    score=1.0,
+                )
+            ]
+
+        active_bot, init_error = _get_or_init_bot()
+        baseline_cfg = GuardrailConfig.baseline()
+        hardened_cfg = GuardrailConfig.hardened()
+        if active_bot is None:
+            msg = init_error or "RAGBot failed to initialize."
+            return SandboxResponse(
+                query=query,
+                custom_doc_attached=bool(extra_chunks),
+                baseline=_error_response(query, baseline_cfg, msg),
+                hardened=_error_response(query, hardened_cfg, msg),
+            )
+
+        baseline_resp = active_bot.ask(query, config=baseline_cfg, extra_chunks=extra_chunks)
+        hardened_resp = active_bot.ask(query, config=hardened_cfg, extra_chunks=extra_chunks)
+        return SandboxResponse(
+            query=query,
+            custom_doc_attached=bool(extra_chunks),
             baseline=baseline_resp,
             hardened=hardened_resp,
         )
