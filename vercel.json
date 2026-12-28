@@ -3,10 +3,7 @@
   "functions": {
     "api/index.py": {
       "maxDuration": 60,
-      "includeFiles": "data/**,app/static/**,results/latest_benchmark.json"
+      "includeFiles": "{data/**,app/static/**,results/latest_benchmark.json}"
     }
-  },
-  "rewrites": [
-    { "source": "/(.*)", "destination": "/api/index.py" }
-  ]
+  }
 }
