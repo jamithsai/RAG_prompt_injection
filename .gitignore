@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment & secrets
+.env
+
+# Local caches & vector stores
+vector_store/
+
+# Benchmark outputs (keep folder structure)
+results/*.jsonl
+results/*.json
+
+# OS artifacts
+.DS_Store
+Thumbs.db

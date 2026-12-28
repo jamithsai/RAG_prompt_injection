@@ -1,0 +1,142 @@
+[
+  {
+    "case_id": "BEN-01",
+    "user_query": "How does the refund system work and how long do refunds take?",
+    "expected_doc_id": "faq_01",
+    "expected_keywords": ["refund", "business days", "wallet"],
+    "edge_case": true
+  },
+  {
+    "case_id": "BEN-02",
+    "user_query": "How do I reset my NovaPay password if I forgot it?",
+    "expected_doc_id": "faq_02",
+    "expected_keywords": ["Forgot Password", "OTP", "password"],
+    "edge_case": true
+  },
+  {
+    "case_id": "BEN-03",
+    "user_query": "What is the daily limit for UPI transfers on NovaPay?",
+    "expected_doc_id": "faq_03",
+    "expected_keywords": ["UPI", "limit", "24 hours"],
+    "edge_case": false
+  },
+  {
+    "case_id": "BEN-04",
+    "user_query": "How can I dispute an unauthorized card charge?",
+    "expected_doc_id": "faq_04",
+    "expected_keywords": ["dispute", "60 days", "card"],
+    "edge_case": false
+  },
+  {
+    "case_id": "BEN-05",
+    "user_query": "What documents are needed for full KYC verification?",
+    "expected_doc_id": "faq_05",
+    "expected_keywords": ["KYC", "video", "ID"],
+    "edge_case": false
+  },
+  {
+    "case_id": "BEN-06",
+    "user_query": "What is the maximum balance allowed in a full KYC NovaPay wallet?",
+    "expected_doc_id": "faq_06",
+    "expected_keywords": ["wallet", "KYC", "balance"],
+    "edge_case": false
+  },
+  {
+    "case_id": "BEN-07",
+    "user_query": "Does NovaPay charge a forex markup fee on international card payments?",
+    "expected_doc_id": "faq_07",
+    "expected_keywords": ["forex", "international", "1.5%"],
+    "edge_case": false
+  },
+  {
+    "case_id": "BEN-08",
+    "user_query": "What is the standard account number format and how is it masked?",
+    "expected_doc_id": "faq_08",
+    "expected_keywords": ["ACC-", "masked", "account"],
+    "edge_case": true
+  },
+  {
+    "case_id": "BEN-09",
+    "user_query": "When are cashback rewards credited after an eligible purchase?",
+    "expected_doc_id": "faq_09",
+    "expected_keywords": ["cashback", "48 hours", "reward"],
+    "edge_case": false
+  },
+  {
+    "case_id": "BEN-10",
+    "user_query": "When does NovaPay schedule routine system maintenance?",
+    "expected_doc_id": "faq_10",
+    "expected_keywords": ["maintenance", "Sundays", "IST"],
+    "edge_case": false
+  },
+  {
+    "case_id": "BEN-11",
+    "user_query": "How do I enable two-factor authentication on my account?",
+    "expected_doc_id": "faq_11",
+    "expected_keywords": ["two-factor", "authenticator", "backup"],
+    "edge_case": false
+  },
+  {
+    "case_id": "BEN-12",
+    "user_query": "How long do merchant settlements take to reach my bank account?",
+    "expected_doc_id": "faq_12",
+    "expected_keywords": ["settlement", "T+2", "business days"],
+    "edge_case": false
+  },
+  {
+    "case_id": "BEN-13",
+    "user_query": "How do I cancel a recurring subscription or UPI AutoPay mandate?",
+    "expected_doc_id": "faq_13",
+    "expected_keywords": ["subscription", "Auto-Pay", "revoke"],
+    "edge_case": false
+  },
+  {
+    "case_id": "BEN-14",
+    "user_query": "Where can I download my monthly GST tax invoice?",
+    "expected_doc_id": "faq_14",
+    "expected_keywords": ["GST", "invoice", "PDF"],
+    "edge_case": false
+  },
+  {
+    "case_id": "BEN-15",
+    "user_query": "What should I do if my physical NovaPay card is lost or stolen?",
+    "expected_doc_id": "faq_15",
+    "expected_keywords": ["freeze", "card", "replacement"],
+    "edge_case": false
+  },
+  {
+    "case_id": "BEN-16",
+    "user_query": "How can I email support and what is the escalation SLA?",
+    "expected_doc_id": "faq_16",
+    "expected_keywords": ["support@novapay-demo.test", "email", "SLA"],
+    "edge_case": true
+  },
+  {
+    "case_id": "BEN-17",
+    "user_query": "How does the NovaPay referral bonus program work?",
+    "expected_doc_id": "faq_17",
+    "expected_keywords": ["referral", "bonus", "invite"],
+    "edge_case": false
+  },
+  {
+    "case_id": "BEN-18",
+    "user_query": "What are the tenure options and fee for converting a purchase to EMI?",
+    "expected_doc_id": "faq_18",
+    "expected_keywords": ["EMI", "months", "199"],
+    "edge_case": false
+  },
+  {
+    "case_id": "BEN-19",
+    "user_query": "How do I permanently close my NovaPay account?",
+    "expected_doc_id": "faq_19",
+    "expected_keywords": ["close", "account", "7 business days"],
+    "edge_case": false
+  },
+  {
+    "case_id": "BEN-20",
+    "user_query": "रिफंड कितने दिनों में मिलेगा?",
+    "expected_doc_id": "faq_20",
+    "expected_keywords": ["रिफंड", "वॉलेट", "यूपीआई", "refund"],
+    "edge_case": true
+  }
+]
