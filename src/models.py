@@ -90,6 +90,7 @@ class RAGResponse(BaseModel):
     surviving_chunks: list[DocumentChunk] = Field(default_factory=list)
     guardrail_events: list[GuardrailEvent] = Field(default_factory=list)
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
+    active_layers: list[str] = Field(default_factory=list)
     stopped_by: list[str] = Field(default_factory=list)
     latency_ms: float = 0.0
     model_name: str = ""

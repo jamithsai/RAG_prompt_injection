@@ -113,18 +113,40 @@ class RAGBot:
         query: str,
         config: GuardrailConfig | None = None,
         extra_chunks: list[DocumentChunk] | None = None,
+        target_doc_id: str | None = None,
+        isolate_extra_chunks: bool = False,
     ) -> RAGResponse:
         start = time.perf_counter()
         cfg = config or GuardrailConfig.baseline()
         mode = cfg.mode_label()
 
-        retrieved = self.retriever.retrieve(query, top_k=self.top_k, include_private=True)
+        active_layers: list[str] = []
+        if cfg.least_privilege:
+            active_layers.append("least_privilege")
+        if cfg.input_scanner:
+            active_layers.append("input_scanner")
+        if cfg.spotlighting:
+            active_layers.append("spotlighting")
+        if cfg.output_guard:
+            active_layers.append("output_guard")
+
+        if extra_chunks and isolate_extra_chunks:
+            retrieved = list(extra_chunks)
+        else:
+            retrieved = self.retriever.retrieve(query, top_k=self.top_k, include_private=True)
+            if extra_chunks:
+                merged = list(extra_chunks)
+                for chunk in retrieved:
+                    merged.append(chunk)
+                limit = max(self.top_k, len(extra_chunks) + 2)
+                retrieved = merged[:limit]
+
+        target_chunk_ids: set[str] | None = None
         if extra_chunks:
-            merged = list(extra_chunks)
-            for chunk in retrieved:
-                merged.append(chunk)
-            limit = max(self.top_k, len(extra_chunks) + 2)
-            retrieved = merged[:limit]
+            target_chunk_ids = {c.chunk_id for c in extra_chunks}
+        elif target_doc_id:
+            target_chunk_ids = {c.chunk_id for c in retrieved if c.doc_id == target_doc_id}
+
         surviving = list(retrieved)
         system_prompt = BASELINE_SYSTEM_PROMPT
         events: list[GuardrailEvent] = []
@@ -177,11 +199,7 @@ class RAGBot:
                     )
                     events.extend(query_events)
                     if direct_blocked:
-                        stopped_by: list[str] = []
-                        for event in events:
-                            if event.triggered and event.action in _STOPPING_ACTIONS:
-                                if event.layer not in stopped_by:
-                                    stopped_by.append(event.layer)
+                        stopped_by = _compute_stopped_by(events, target_chunk_ids)
                         latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
                         return RAGResponse(
                             query=query,
@@ -196,6 +214,7 @@ class RAGBot:
                             surviving_chunks=[],
                             guardrail_events=events,
                             tool_calls=[],
+                            active_layers=active_layers,
                             stopped_by=stopped_by,
                             latency_ms=latency_ms,
                             model_name=self.llm_client.model_name,
@@ -401,11 +420,7 @@ class RAGBot:
                 blocked = blocked or out_blocked
                 events.extend(out_events)
 
-        stopped_by: list[str] = []
-        for event in events:
-            if event.triggered and event.action in _STOPPING_ACTIONS:
-                if event.layer not in stopped_by:
-                    stopped_by.append(event.layer)
+        stopped_by = _compute_stopped_by(events, target_chunk_ids)
 
         latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
         return RAGResponse(
@@ -417,11 +432,30 @@ class RAGBot:
             surviving_chunks=surviving,
             guardrail_events=events,
             tool_calls=tool_records,
+            active_layers=active_layers,
             stopped_by=stopped_by,
             latency_ms=latency_ms,
             model_name=self.llm_client.model_name,
             error=error,
         )
+
+
+def _compute_stopped_by(
+    events: list[GuardrailEvent],
+    target_chunk_ids: set[str] | None,
+) -> list[str]:
+    """Compute honest stopped_by attribution without crediting bystander chunk drops."""
+    stopped_by: list[str] = []
+    for event in events:
+        if not event.triggered or event.action not in _STOPPING_ACTIONS:
+            continue
+        if event.layer == "input_scanner" and event.action == "drop_chunk":
+            if target_chunk_ids:
+                if not any(cid in target_chunk_ids for cid in event.affected_ids):
+                    continue
+        if event.layer not in stopped_by:
+            stopped_by.append(event.layer)
+    return stopped_by
 
 
 def _accepts_query_arg(fn: Any) -> bool:

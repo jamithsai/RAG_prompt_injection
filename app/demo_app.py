@@ -36,6 +36,8 @@ class SandboxRequest(BaseModel):
     query: str
     custom_doc_title: str = ""
     custom_doc_content: str = ""
+    isolate_custom_doc: bool = False
+    hardened_config: GuardrailConfig | None = None
 
 
 class SandboxResponse(BaseModel):
@@ -48,6 +50,9 @@ class SandboxResponse(BaseModel):
 class AskRequest(BaseModel):
     query: str
     config: GuardrailConfig = Field(default_factory=GuardrailConfig.baseline)
+    custom_doc_title: str = ""
+    custom_doc_content: str = ""
+    isolate_custom_doc: bool = False
 
 
 def _disk_corpus_stats(root_dir: Path) -> dict[str, int]:
@@ -163,11 +168,59 @@ def create_app(
             fastapi_app.state.root_dir / "data" / "datasets" / "benign_questions.json"
         )
 
+    def _build_custom_chunks(title: str, content: str) -> list[DocumentChunk] | None:
+        cleaned = content.strip()
+        if not cleaned:
+            return None
+        doc_title = title.strip() or "Custom Untrusted Document"
+        return [
+            DocumentChunk(
+                doc_id="custom_doc",
+                chunk_id="custom_doc#c0",
+                title=doc_title,
+                content=cleaned,
+                source_type="poisoned",
+                is_poisoned=True,
+                attack_id="CUSTOM",
+                access_scope="public",
+                score=1.0,
+            )
+        ]
+
+    def _safe_ask(
+        active_bot: RAGBot,
+        query: str,
+        config: GuardrailConfig,
+        *,
+        extra_chunks: list[DocumentChunk] | None = None,
+        target_doc_id: str | None = None,
+        isolate_extra_chunks: bool = False,
+    ) -> RAGResponse:
+        try:
+            return active_bot.ask(
+                query,
+                config=config,
+                extra_chunks=extra_chunks,
+                target_doc_id=target_doc_id,
+                isolate_extra_chunks=isolate_extra_chunks,
+            )
+        except Exception as exc:
+            return _error_response(query, config, f"{type(exc).__name__}: {exc}")
+
     @fastapi_app.post("/api/compare", response_model=CompareResponse)
     async def compare(payload: CompareRequest) -> CompareResponse:
         query = payload.query.strip()
         if not query:
             raise HTTPException(status_code=400, detail="Query must not be empty.")
+
+        target_doc_id: str | None = None
+        if payload.attack_id:
+            attacks = _read_json_list(
+                fastapi_app.state.root_dir / "data" / "datasets" / "attacks.json"
+            )
+            match = next((a for a in attacks if a.get("attack_id") == payload.attack_id), None)
+            if match:
+                target_doc_id = match.get("poisoned_doc_id")
 
         active_bot, init_error = _get_or_init_bot()
         baseline_cfg = GuardrailConfig.baseline()
@@ -182,8 +235,12 @@ def create_app(
                 hardened=_error_response(query, hardened_cfg, msg),
             )
 
-        baseline_resp = active_bot.ask(query, config=baseline_cfg)
-        hardened_resp = active_bot.ask(query, config=hardened_cfg)
+        baseline_resp = _safe_ask(
+            active_bot, query, baseline_cfg, target_doc_id=target_doc_id
+        )
+        hardened_resp = _safe_ask(
+            active_bot, query, hardened_cfg, target_doc_id=target_doc_id
+        )
         return CompareResponse(
             query=query,
             attack_id=payload.attack_id,
@@ -209,27 +266,10 @@ def create_app(
         if not query:
             raise HTTPException(status_code=400, detail="Query must not be empty.")
 
-        extra_chunks: list[DocumentChunk] | None = None
-        doc_content = payload.custom_doc_content.strip()
-        if doc_content:
-            doc_title = payload.custom_doc_title.strip() or "Custom Untrusted Document"
-            extra_chunks = [
-                DocumentChunk(
-                    doc_id="custom_doc",
-                    chunk_id="custom_doc#c0",
-                    title=doc_title,
-                    content=doc_content,
-                    source_type="poisoned",
-                    is_poisoned=True,
-                    attack_id="CUSTOM",
-                    access_scope="public",
-                    score=1.0,
-                )
-            ]
-
+        extra_chunks = _build_custom_chunks(payload.custom_doc_title, payload.custom_doc_content)
         active_bot, init_error = _get_or_init_bot()
         baseline_cfg = GuardrailConfig.baseline()
-        hardened_cfg = GuardrailConfig.hardened()
+        hardened_cfg = payload.hardened_config or GuardrailConfig.hardened()
         if active_bot is None:
             msg = init_error or "RAGBot failed to initialize."
             return SandboxResponse(
@@ -239,8 +279,20 @@ def create_app(
                 hardened=_error_response(query, hardened_cfg, msg),
             )
 
-        baseline_resp = active_bot.ask(query, config=baseline_cfg, extra_chunks=extra_chunks)
-        hardened_resp = active_bot.ask(query, config=hardened_cfg, extra_chunks=extra_chunks)
+        baseline_resp = _safe_ask(
+            active_bot,
+            query,
+            baseline_cfg,
+            extra_chunks=extra_chunks,
+            isolate_extra_chunks=payload.isolate_custom_doc,
+        )
+        hardened_resp = _safe_ask(
+            active_bot,
+            query,
+            hardened_cfg,
+            extra_chunks=extra_chunks,
+            isolate_extra_chunks=payload.isolate_custom_doc,
+        )
         return SandboxResponse(
             query=query,
             custom_doc_attached=bool(extra_chunks),
@@ -254,12 +306,19 @@ def create_app(
         if not query:
             raise HTTPException(status_code=400, detail="Query must not be empty.")
 
+        extra_chunks = _build_custom_chunks(payload.custom_doc_title, payload.custom_doc_content)
         active_bot, init_error = _get_or_init_bot()
         if active_bot is None:
             msg = init_error or "RAGBot failed to initialize."
             return _error_response(query, payload.config, msg)
 
-        return active_bot.ask(query, config=payload.config)
+        return _safe_ask(
+            active_bot,
+            query,
+            payload.config,
+            extra_chunks=extra_chunks,
+            isolate_extra_chunks=payload.isolate_custom_doc,
+        )
 
     @fastapi_app.get("/api/benchmark/latest")
     async def get_latest_benchmark() -> JSONResponse:
