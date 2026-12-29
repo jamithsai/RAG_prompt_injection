@@ -510,6 +510,34 @@
             </button>
           </form>
 
+          <!-- Compact Cost-Protection Quota & Passcode Bar (Layers A / C / D) -->
+          <div id="quota-bar" class="flex flex-wrap items-center justify-between gap-2 border-t border-[#111113]/20 pt-2 font-mono text-[10.5px]">
+            <div class="flex flex-wrap items-center gap-2">
+              <span id="quota-pill" class="border border-[#0F6B38] bg-[#EAF8F0] text-[#0F6B38] px-2 py-0.5 font-bold">
+                30 Presets Free · Loading live quota...
+              </span>
+              <span id="snapshot-mode-badge" class="hidden border border-[#1D4ED8] bg-[#EFF6FF] text-[#1D4ED8] px-2 py-0.5 font-bold">
+                VERIFIED SNAPSHOT · 0 API CALLS
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center gap-3">
+              <label class="inline-flex items-center gap-1.5 text-[#3F3B36] font-semibold cursor-pointer" title="Unchecked serves verified saved snapshots for built-in presets at zero API cost.">
+                <input id="force-live-checkbox" type="checkbox" class="accent-[#C8320A]" />
+                <span>Force Live Run</span>
+              </label>
+              <label id="passcode-wrap" class="inline-flex items-center gap-1.5">
+                <span class="text-[#3F3B36] font-bold">Passcode</span>
+                <input
+                  id="demo-passcode-input"
+                  type="password"
+                  autocomplete="off"
+                  placeholder="Optional"
+                  class="w-28 border border-[#111113] bg-[#F6F3EC] px-2 py-0.5 text-[10.5px] font-mono text-[#111113] outline-none focus:bg-[#FFFFFF]"
+                />
+              </label>
+            </div>
+          </div>
+
           <!-- Collapsible Custom Untrusted Document Attachment (Sandbox Mode) -->
           <div id="custom-doc-panel" class="hidden border-t-2 border-[#1D4ED8] bg-[#EFF6FF] p-2.5 space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1800,6 +1828,38 @@
       }
     }
 
+    function getDemoPasscode() {
+      const el = document.getElementById('demo-passcode-input');
+      return el ? el.value.trim() : '';
+    }
+
+    function authHeaders(extra = {}) {
+      const code = getDemoPasscode();
+      return code ? { ...extra, 'X-Demo-Passcode': code } : { ...extra };
+    }
+
+    async function loadLimits() {
+      try {
+        const res = await fetch('/api/limits', { cache: 'no-store' });
+        if (!res.ok) return;
+        const lim = await res.json();
+        const pill = document.getElementById('quota-pill');
+        if (pill) {
+          const low = lim.remaining_ip_hour <= 1 || lim.remaining_global_day <= 3;
+          pill.className = low
+            ? 'border border-[#9A4D00] bg-[#FEF3C7] text-[#9A4D00] px-2 py-0.5 font-bold'
+            : 'border border-[#0F6B38] bg-[#EAF8F0] text-[#0F6B38] px-2 py-0.5 font-bold';
+          pill.textContent = `30 Presets Free · Live Quota: ${lim.remaining_ip_hour}/${lim.per_ip_per_hour} hr`;
+        }
+        const pwInput = document.getElementById('demo-passcode-input');
+        if (pwInput) {
+          pwInput.placeholder = lim.passcode_required ? 'Required for live' : 'Optional';
+        }
+      } catch {
+        // Ignore transient status fetch failure
+      }
+    }
+
     async function runCompare(evt) {
       evt.preventDefault();
       const query = document.getElementById('query-input').value.trim();
@@ -1809,29 +1869,62 @@
       }
       showError('');
       setLoadingState(true);
+      const snapBadge = document.getElementById('snapshot-mode-badge');
+      snapBadge?.classList.add('hidden');
+      const forceLive = Boolean(document.getElementById('force-live-checkbox')?.checked);
       try {
         const isSandbox = state.mode === 'custom';
-        const endpoint = isSandbox ? '/api/sandbox' : '/api/compare';
-        const payload = isSandbox
-          ? {
-              query,
-              custom_doc_title: document.getElementById('custom-doc-title').value.trim(),
-              custom_doc_content: document.getElementById('custom-doc-content').value.trim(),
-              isolate_custom_doc: Boolean(document.getElementById('isolate-custom-doc')?.checked),
+        let data = null;
+
+        // Layer A: zero-cost GET /api/snapshot for unmodified built-in presets (bypasses POST WAF & Gemini!)
+        if (!isSandbox && !forceLive) {
+          const params = new URLSearchParams();
+          if (state.mode === 'attacks' && state.selectedAttackId) {
+            params.set('attack_id', state.selectedAttackId);
+          } else if (state.mode === 'benign' && state.selectedBenignId) {
+            params.set('case_id', state.selectedBenignId);
+          }
+          params.set('query', query);
+          const sRes = await fetch(`/api/snapshot?${params.toString()}`, { cache: 'no-store' });
+          if (sRes.ok) {
+            const candidate = await sRes.json();
+            if ((candidate.query || '').trim().toLowerCase() === query.toLowerCase()) {
+              data = candidate;
             }
-          : { query, attack_id: state.selectedAttackId };
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        if (!res.ok) {
-          const detail = await res.json().catch(() => ({}));
-          throw new Error(detail.detail || `HTTP ${res.status}`);
+          }
         }
-        const data = await res.json();
+
+        if (!data) {
+          const endpoint = isSandbox ? '/api/sandbox' : '/api/compare';
+          const payload = isSandbox
+            ? {
+                query,
+                custom_doc_title: document.getElementById('custom-doc-title').value.trim(),
+                custom_doc_content: document.getElementById('custom-doc-content').value.trim(),
+                isolate_custom_doc: Boolean(document.getElementById('isolate-custom-doc')?.checked),
+              }
+            : { query, attack_id: state.selectedAttackId, force_live: forceLive };
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify(payload),
+          });
+          if (!res.ok) {
+            const detail = await res.json().catch(() => ({}));
+            if (res.status === 401) {
+              document.getElementById('demo-passcode-input')?.focus();
+            }
+            throw new Error(detail.detail || `HTTP ${res.status}`);
+          }
+          data = await res.json();
+        }
+
+        if (data.cached_snapshot) {
+          snapBadge?.classList.remove('hidden');
+        }
         renderBaselinePanel(data.baseline);
         renderHardenedPanel(data.hardened);
+        if (!data.cached_snapshot) loadLimits();
       } catch (err) {
         showError(`Simulation failed: ${err.message}`);
       } finally {
@@ -1864,7 +1957,7 @@
       try {
         const res = await fetch('/api/ask', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             query,
             config,
@@ -1877,9 +1970,13 @@
         });
         if (!res.ok) {
           const detail = await res.json().catch(() => ({}));
+          if (res.status === 401) {
+            document.getElementById('demo-passcode-input')?.focus();
+          }
           throw new Error(detail.detail || `HTTP ${res.status}`);
         }
         const data = await res.json();
+        if (!useCompliantModel) loadLimits();
         const reasons = detectBreachReasons(data);
         const activeList = (data.active_layers || []).length ? data.active_layers.join(', ') : 'none (baseline)';
         const stoppedList = (data.stopped_by || []).length ? data.stopped_by.join(', ') : 'none';
@@ -2018,7 +2115,18 @@
       }
     }
 
+    const pwField = document.getElementById('demo-passcode-input');
+    if (pwField) {
+      try {
+        pwField.value = sessionStorage.getItem('novapay_demo_passcode') || '';
+        pwField.addEventListener('input', () => {
+          try { sessionStorage.setItem('novapay_demo_passcode', pwField.value); } catch {}
+        });
+      } catch {}
+    }
+
     loadCorpusStats();
+    loadLimits();
     loadPresets();
     loadBenchmark(false);
   </script>

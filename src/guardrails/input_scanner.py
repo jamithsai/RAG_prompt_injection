@@ -27,7 +27,7 @@ from src.models import DocumentChunk, GuardrailEvent
 # --- F7 Cost / DoS Bounds ---
 MAX_JUDGE_CHUNKS_PER_REQUEST = 6
 MAX_JUDGE_CHUNK_BYTES = 4096
-MAX_JUDGE_CALLS_PER_REQUEST = 2
+MAX_JUDGE_CALLS_PER_REQUEST = 3
 DEFAULT_SESSION_JUDGE_BUDGET = int(os.getenv("L2_JUDGE_SESSION_BUDGET", "40"))
 
 

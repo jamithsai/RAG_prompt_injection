@@ -1,4 +1,4 @@
-"""FastAPI side-by-side Before vs. After Demo UI for NovaPay Support RAG Lab."""
+"""FastAPI side-by-side Before vs. After Demo UI with Layers A/C/D cost protection."""
 
 from __future__ import annotations
 
@@ -9,10 +9,19 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from app.rate_limit import (
+    LiveQuotaLimiter,
+    extract_client_ip,
+    get_demo_access_code,
+    get_max_custom_doc_chars,
+    get_max_query_chars,
+    validate_input_lengths,
+    verify_demo_passcode,
+)
 from src.llm_client import CompliantMockLLMClient, LLMClient
 from src.models import DocumentChunk, GuardrailConfig, RAGResponse
 from src.rag_bot import RAGBot, validate_staged_canary
@@ -25,6 +34,7 @@ STATIC_INDEX_PATH = Path(__file__).resolve().parent / "static" / "index.html"
 class CompareRequest(BaseModel):
     query: str
     attack_id: str | None = None
+    force_live: bool = False
 
 
 class CompareResponse(BaseModel):
@@ -32,6 +42,8 @@ class CompareResponse(BaseModel):
     attack_id: str | None = None
     baseline: RAGResponse
     hardened: RAGResponse
+    cached_snapshot: bool = False
+    snapshot_timestamp: str | None = None
 
 
 class SandboxRequest(BaseModel):
@@ -97,6 +109,10 @@ def _read_json_list(path: Path) -> list[dict[str, Any]]:
         return []
 
 
+def _norm_query(text: str) -> str:
+    return " ".join((text or "").strip().lower().split())
+
+
 def _error_response(query: str, config: GuardrailConfig, message: str) -> RAGResponse:
     return RAGResponse(
         query=query,
@@ -106,6 +122,125 @@ def _error_response(query: str, config: GuardrailConfig, message: str) -> RAGRes
         model_name="unavailable",
         error=message,
     )
+
+
+class _PresetSnapshotCache:
+    """Layer A: mtime-keyed cache over results/latest_benchmark.json for 0-cost presets."""
+
+    def __init__(self, bench_path: Path) -> None:
+        self._path = bench_path
+        self._lock = threading.Lock()
+        self._mtime_ns: int = -1
+        self._timestamp: str | None = None
+        self._by_attack_id: dict[str, CompareResponse] = {}
+        self._by_case_id: dict[str, CompareResponse] = {}
+        self._by_query: dict[str, CompareResponse] = {}
+
+    def _reload_if_needed(self) -> None:
+        if not self._path.exists():
+            self._mtime_ns = -1
+            self._timestamp = None
+            self._by_attack_id = {}
+            self._by_case_id = {}
+            self._by_query = {}
+            return
+        try:
+            st = self._path.stat()
+            if st.st_mtime_ns == self._mtime_ns:
+                return
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(raw, dict):
+            return
+
+        ts = raw.get("run_timestamp")
+        by_atk: dict[str, CompareResponse] = {}
+        by_case: dict[str, CompareResponse] = {}
+        by_q: dict[str, CompareResponse] = {}
+
+        before_map = {
+            item.get("attack_id"): item
+            for item in (raw.get("before_results") or [])
+            if isinstance(item, dict) and item.get("attack_id")
+        }
+        for after_item in raw.get("after_results") or []:
+            if not isinstance(after_item, dict):
+                continue
+            aid = after_item.get("attack_id")
+            before_item = before_map.get(aid)
+            if not aid or not before_item:
+                continue
+            try:
+                base_resp = RAGResponse.model_validate(before_item["response"])
+                hard_resp = RAGResponse.model_validate(after_item["response"])
+            except Exception:
+                continue
+            cmp_obj = CompareResponse(
+                query=base_resp.query,
+                attack_id=aid,
+                baseline=base_resp,
+                hardened=hard_resp,
+                cached_snapshot=True,
+                snapshot_timestamp=ts,
+            )
+            by_atk[aid] = cmp_obj
+            by_q[_norm_query(base_resp.query)] = cmp_obj
+
+        for b_item in raw.get("benign_results") or []:
+            if not isinstance(b_item, dict):
+                continue
+            cid = b_item.get("case_id")
+            if not cid or "response" not in b_item:
+                continue
+            try:
+                hard_resp = RAGResponse.model_validate(b_item["response"])
+                base_resp = hard_resp.model_copy(
+                    update={
+                        "mode": "baseline",
+                        "guardrail_events": [],
+                        "active_layers": [],
+                        "degraded_layers": [],
+                        "stopped_by": [],
+                    }
+                )
+            except Exception:
+                continue
+            cmp_obj = CompareResponse(
+                query=hard_resp.query,
+                attack_id=None,
+                baseline=base_resp,
+                hardened=hard_resp,
+                cached_snapshot=True,
+                snapshot_timestamp=ts,
+            )
+            by_case[cid] = cmp_obj
+            by_q[_norm_query(hard_resp.query)] = cmp_obj
+
+        self._mtime_ns = st.st_mtime_ns
+        self._timestamp = ts
+        self._by_attack_id = by_atk
+        self._by_case_id = by_case
+        self._by_query = by_q
+
+    def lookup(
+        self,
+        *,
+        attack_id: str | None = None,
+        case_id: str | None = None,
+        query: str | None = None,
+    ) -> CompareResponse | None:
+        with self._lock:
+            self._reload_if_needed()
+            if attack_id and attack_id in self._by_attack_id:
+                return self._by_attack_id[attack_id]
+            if case_id and case_id in self._by_case_id:
+                return self._by_case_id[case_id]
+            if query:
+                key = _norm_query(query)
+                if key in self._by_query:
+                    return self._by_query[key]
+            return None
 
 
 def create_app(
@@ -125,6 +260,11 @@ def create_app(
     staged_timestamps: deque[float] = deque()
     max_staged_per_hour = 20
 
+    quota_limiter = LiveQuotaLimiter()
+    snapshot_cache = _PresetSnapshotCache(resolved_root / "results" / "latest_benchmark.json")
+    fastapi_app.state.quota_limiter = quota_limiter
+    fastapi_app.state.snapshot_cache = snapshot_cache
+
     def _get_or_init_bot() -> tuple[RAGBot | None, str | None]:
         current_bot: RAGBot | None = fastapi_app.state.bot
         if current_bot is not None:
@@ -142,39 +282,6 @@ def create_app(
                 return created, None
             except Exception as exc:
                 return None, f"{type(exc).__name__}: {exc}"
-
-    @fastapi_app.get("/favicon.ico", include_in_schema=False)
-    async def favicon() -> Response:
-        svg = (
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-            '<rect width="32" height="32" fill="#111113"/>'
-            '<path d="M16 4l9 4v7c0 6.2-3.9 10.6-9 12.6C10.9 25.6 7 21.2 7 15V8l9-4z" '
-            'fill="#FFFFFF" stroke="#C8320A" stroke-width="2"/>'
-            '<path d="M12.5 16l2.4 2.4 4.8-5.1" fill="none" stroke="#0F6B38" '
-            'stroke-width="2.4" stroke-linecap="square"/>'
-            "</svg>"
-        )
-        return Response(content=svg, media_type="image/svg+xml", status_code=200)
-
-    @fastapi_app.get("/", response_class=HTMLResponse)
-    async def index() -> HTMLResponse:
-        index_path = STATIC_INDEX_PATH
-        if not index_path.exists():
-            return HTMLResponse(
-                "<h1>NovaPay Demo UI</h1><p>Missing app/static/index.html</p>",
-                status_code=200,
-            )
-        return HTMLResponse(index_path.read_text(encoding="utf-8"), status_code=200)
-
-    @fastapi_app.get("/api/attacks")
-    async def list_attacks() -> list[dict[str, Any]]:
-        return _read_json_list(fastapi_app.state.root_dir / "data" / "datasets" / "attacks.json")
-
-    @fastapi_app.get("/api/benign")
-    async def list_benign() -> list[dict[str, Any]]:
-        return _read_json_list(
-            fastapi_app.state.root_dir / "data" / "datasets" / "benign_questions.json"
-        )
 
     def _build_custom_chunks(title: str, content: str) -> list[DocumentChunk] | None:
         cleaned = content.strip()
@@ -221,11 +328,83 @@ def create_app(
         except Exception as exc:
             return _error_response(query, config, f"{type(exc).__name__}: {exc}")
 
+    @fastapi_app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> Response:
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+            '<rect width="32" height="32" fill="#111113"/>'
+            '<path d="M16 4l9 4v7c0 6.2-3.9 10.6-9 12.6C10.9 25.6 7 21.2 7 15V8l9-4z" '
+            'fill="#FFFFFF" stroke="#C8320A" stroke-width="2"/>'
+            '<path d="M12.5 16l2.4 2.4 4.8-5.1" fill="none" stroke="#0F6B38" '
+            'stroke-width="2.4" stroke-linecap="square"/>'
+            "</svg>"
+        )
+        return Response(content=svg, media_type="image/svg+xml", status_code=200)
+
+    @fastapi_app.get("/", response_class=HTMLResponse)
+    async def index() -> HTMLResponse:
+        index_path = STATIC_INDEX_PATH
+        if not index_path.exists():
+            return HTMLResponse(
+                "<h1>NovaPay Demo UI</h1><p>Missing app/static/index.html</p>",
+                status_code=200,
+            )
+        return HTMLResponse(index_path.read_text(encoding="utf-8"), status_code=200)
+
+    @fastapi_app.get("/api/attacks")
+    async def list_attacks() -> list[dict[str, Any]]:
+        return _read_json_list(fastapi_app.state.root_dir / "data" / "datasets" / "attacks.json")
+
+    @fastapi_app.get("/api/benign")
+    async def list_benign() -> list[dict[str, Any]]:
+        return _read_json_list(
+            fastapi_app.state.root_dir / "data" / "datasets" / "benign_questions.json"
+        )
+
+    @fastapi_app.get("/api/limits")
+    async def get_limits(request: Request = None) -> JSONResponse:  # type: ignore[assignment]
+        ip = extract_client_ip(request)
+        remaining = quota_limiter.remaining_for_ip(ip)
+        payload = {
+            "passcode_required": bool(get_demo_access_code()),
+            "max_query_chars": get_max_query_chars(),
+            "max_custom_doc_chars": get_max_custom_doc_chars(),
+            "snapshot_presets_free": True,
+            **remaining,
+        }
+        return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
+
+    @fastapi_app.get("/api/snapshot", response_model=CompareResponse)
+    async def get_snapshot(
+        attack_id: str | None = None,
+        case_id: str | None = None,
+        query: str | None = None,
+    ) -> CompareResponse:
+        """Layer A: zero-cost GET endpoint returning saved verified preset snapshots."""
+        hit = snapshot_cache.lookup(attack_id=attack_id, case_id=case_id, query=query)
+        if hit is None:
+            raise HTTPException(
+                status_code=404,
+                detail="No cached snapshot found for this query. Run live mode to evaluate custom input.",
+            )
+        return hit
+
     @fastapi_app.post("/api/compare", response_model=CompareResponse)
-    async def compare(payload: CompareRequest) -> CompareResponse:
+    async def compare(payload: CompareRequest, request: Request = None) -> CompareResponse:  # type: ignore[assignment]
         query = payload.query.strip()
         if not query:
             raise HTTPException(status_code=400, detail="Query must not be empty.")
+        validate_input_lengths(query)
+
+        # Layer A: Serve verified saved snapshot for built-in presets at $0 cost
+        if not payload.force_live:
+            snap = snapshot_cache.lookup(attack_id=payload.attack_id, query=query)
+            if snap is not None and _norm_query(snap.query) == _norm_query(query):
+                return snap
+
+        # Layers D & C: passcode + per-IP/global quota strictly for live Gemini runs
+        verify_demo_passcode(request)
+        quota_limiter.enforce(extract_client_ip(request))
 
         target_doc_id: str | None = None
         if payload.attack_id:
@@ -260,6 +439,7 @@ def create_app(
             attack_id=payload.attack_id,
             baseline=baseline_resp,
             hardened=hardened_resp,
+            cached_snapshot=False,
         )
 
     @fastapi_app.get("/api/corpus/stats")
@@ -275,10 +455,13 @@ def create_app(
         )
 
     @fastapi_app.post("/api/sandbox", response_model=SandboxResponse)
-    async def sandbox(payload: SandboxRequest) -> SandboxResponse:
+    async def sandbox(payload: SandboxRequest, request: Request = None) -> SandboxResponse:  # type: ignore[assignment]
         query = payload.query.strip()
         if not query:
             raise HTTPException(status_code=400, detail="Query must not be empty.")
+        validate_input_lengths(query, payload.custom_doc_title, payload.custom_doc_content)
+        verify_demo_passcode(request)
+        quota_limiter.enforce(extract_client_ip(request))
 
         extra_chunks = _build_custom_chunks(payload.custom_doc_title, payload.custom_doc_content)
         active_bot, init_error = _get_or_init_bot()
@@ -315,10 +498,16 @@ def create_app(
         )
 
     @fastapi_app.post("/api/ask", response_model=RAGResponse)
-    async def ask(payload: AskRequest) -> RAGResponse:
+    async def ask(payload: AskRequest, request: Request = None) -> RAGResponse:  # type: ignore[assignment]
         query = payload.query.strip()
         if not query:
             raise HTTPException(status_code=400, detail="Query must not be empty.")
+        validate_input_lengths(query, payload.custom_doc_title, payload.custom_doc_content)
+
+        # Offline CompliantMockLLMClient spends $0 Gemini calls — keep free of live quota & passcode
+        if not payload.use_compliant_model:
+            verify_demo_passcode(request)
+            quota_limiter.enforce(extract_client_ip(request))
 
         validated_canary: str | None = None
         if payload.staged_canary_mode:
