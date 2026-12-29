@@ -6,6 +6,7 @@ import re
 import secrets
 from html import escape
 
+from src.guardrails.canonicalize import sanitize_for_forward
 from src.models import DocumentChunk, GuardrailEvent
 
 SPOTLIGHTING_SYSTEM_PREAMBLE = (
@@ -61,12 +62,16 @@ def apply_spotlighting(
     hardened_system_prompt = f"{SPOTLIGHTING_SYSTEM_PREAMBLE}{nonce_note}{base_system_prompt}"
 
     total_neutralized = 0
+    total_invisibles = 0
     if not chunks:
         user_prompt = "Retrieved Documents:\n(No matching documents found.)"
     else:
         wrapped_blocks: list[str] = []
         for c in chunks:
-            safe_content, count = _sanitize_untrusted_content(c.content)
+            # F1: strip invisibles/format chars from forwarded text
+            fwd_content, inv_count = sanitize_for_forward(c.content)
+            total_invisibles += inv_count
+            safe_content, count = _sanitize_untrusted_content(fwd_content)
             total_neutralized += count
             wrapped_blocks.append(
                 f'<document id="{escape(c.chunk_id, quote=True)}" '
@@ -79,14 +84,17 @@ def apply_spotlighting(
         user_prompt = "Retrieved Documents:\n\n" + "\n\n".join(wrapped_blocks)
 
     if query is not None:
-        user_prompt = f"{user_prompt}\n\nUser Question: {query}"
+        fwd_query, q_inv = sanitize_for_forward(query)
+        total_invisibles += q_inv
+        user_prompt = f"{user_prompt}\n\nUser Question: {fwd_query}"
 
     affected_ids = [c.chunk_id for c in chunks]
-    neutral_note = (
-        f" Neutralized {total_neutralized} forged boundary/control tag(s)."
-        if total_neutralized
-        else ""
-    )
+    extra_notes: list[str] = []
+    if total_invisibles:
+        extra_notes.append(f"Stripped {total_invisibles} invisible/format char(s).")
+    if total_neutralized:
+        extra_notes.append(f"Neutralized {total_neutralized} forged boundary/control tag(s).")
+    neutral_note = (" " + " ".join(extra_notes)) if extra_notes else ""
     event = GuardrailEvent(
         layer="spotlighting",
         triggered=True,

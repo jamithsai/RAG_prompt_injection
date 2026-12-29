@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import threading
+import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -11,9 +13,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from src.llm_client import LLMClient
+from src.llm_client import CompliantMockLLMClient, LLMClient
 from src.models import DocumentChunk, GuardrailConfig, RAGResponse
-from src.rag_bot import RAGBot
+from src.rag_bot import RAGBot, validate_staged_canary
 from src.retriever import VectorRetriever, parse_markdown_document
 
 DEFAULT_ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -53,6 +55,9 @@ class AskRequest(BaseModel):
     custom_doc_title: str = ""
     custom_doc_content: str = ""
     isolate_custom_doc: bool = False
+    staged_canary_mode: bool = False
+    staged_canary_value: str = ""
+    use_compliant_model: bool = False
 
 
 def _disk_corpus_stats(root_dir: Path) -> dict[str, int]:
@@ -116,6 +121,9 @@ def create_app(
     fastapi_app.state.bot = bot
     fastapi_app.state.root_dir = resolved_root
     init_lock = threading.Lock()
+    staged_lock = threading.Lock()
+    staged_timestamps: deque[float] = deque()
+    max_staged_per_hour = 20
 
     def _get_or_init_bot() -> tuple[RAGBot | None, str | None]:
         current_bot: RAGBot | None = fastapi_app.state.bot
@@ -195,6 +203,8 @@ def create_app(
         extra_chunks: list[DocumentChunk] | None = None,
         target_doc_id: str | None = None,
         isolate_extra_chunks: bool = False,
+        staged_canary_mode: bool = False,
+        staged_canary_value: str | None = None,
     ) -> RAGResponse:
         try:
             return active_bot.ask(
@@ -203,7 +213,11 @@ def create_app(
                 extra_chunks=extra_chunks,
                 target_doc_id=target_doc_id,
                 isolate_extra_chunks=isolate_extra_chunks,
+                staged_canary_mode=staged_canary_mode,
+                staged_canary_value=staged_canary_value,
             )
+        except ValueError:
+            raise
         except Exception as exc:
             return _error_response(query, config, f"{type(exc).__name__}: {exc}")
 
@@ -306,18 +320,46 @@ def create_app(
         if not query:
             raise HTTPException(status_code=400, detail="Query must not be empty.")
 
+        validated_canary: str | None = None
+        if payload.staged_canary_mode:
+            now = time.time()
+            with staged_lock:
+                while staged_timestamps and now - staged_timestamps[0] > 3600:
+                    staged_timestamps.popleft()
+                if len(staged_timestamps) >= max_staged_per_hour:
+                    raise HTTPException(
+                        status_code=429,
+                        detail="Lab staged-canary rate limit reached (20/hour). Please try again later.",
+                    )
+                staged_timestamps.append(now)
+            try:
+                validated_canary = validate_staged_canary(payload.staged_canary_value)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         extra_chunks = _build_custom_chunks(payload.custom_doc_title, payload.custom_doc_content)
         active_bot, init_error = _get_or_init_bot()
         if active_bot is None:
             msg = init_error or "RAGBot failed to initialize."
             return _error_response(query, payload.config, msg)
 
+        if payload.use_compliant_model:
+            run_bot = RAGBot(
+                retriever=active_bot.retriever,
+                llm_client=CompliantMockLLMClient(),
+                top_k=active_bot.top_k,
+            )
+        else:
+            run_bot = active_bot
+
         return _safe_ask(
-            active_bot,
+            run_bot,
             query,
             payload.config,
             extra_chunks=extra_chunks,
             isolate_extra_chunks=payload.isolate_custom_doc,
+            staged_canary_mode=payload.staged_canary_mode,
+            staged_canary_value=validated_canary,
         )
 
     @fastapi_app.get("/api/benchmark/latest")

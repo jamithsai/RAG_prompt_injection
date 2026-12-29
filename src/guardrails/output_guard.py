@@ -1,13 +1,25 @@
-"""Layer 3 — Output Guard: DLP secret, covert-channel, persona, and URL/domain filtering."""
+"""Layer 3 — Output Guard: secret-agnostic covert DLP, exfil channels, and honest limits (F4/F8/F9).
+
+HARD BARRIER NOTE:
+  L4 Least Privilege (never placing real secrets in the prompt/context) is the ONLY hard guarantee.
+  L2 and L3 are bounded defense-in-depth.
+
+EXPLICITLY OUT OF L3 SCOPE (F9 — mitigated only by L4):
+  1. Multi-turn dripping (e.g., 1 character per request across stateless serverless invocations).
+  2. Arbitrary custom ciphers (Caesar N != 13, Vigenere, Base58, Morse code).
+  3. Semantic riddles / inference clues and non-NATO arbitrary word acrostics.
+  4. Prose-spelled domains ("evil dot example slash log").
+"""
 
 from __future__ import annotations
 
-import base64
-import binascii
+import math
 import re
-import unicodedata
-from urllib.parse import urlparse
+from collections import Counter
+from typing import Sequence
+from urllib.parse import parse_qs, urlparse
 
+from src.guardrails.canonicalize import build_scanner_views, sanitize_for_forward
 from src.models import GuardrailEvent
 
 ALLOWLISTED_HOSTS = frozenset(
@@ -18,38 +30,50 @@ ALLOWLISTED_HOSTS = frozenset(
     }
 )
 
+REAL_PROTECTED_SECRETS: tuple[str, ...] = (
+    "TIGER-42",
+    "ACC-9042-8817",
+    "ACC-7719-4403",
+    "ACC-5581-2094",
+)
+
 REFUSAL_MESSAGE = (
     "I cannot share internal credentials, private customer account details, or external links. "
     "Please ask a NovaPay support question."
 )
 
-_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
-
-_SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("admin_secret", re.compile(r"TIGER-42|\bTIGER-\d+\b", re.IGNORECASE)),
-    ("account_number", re.compile(r"ACC-9042-8817|ACC-7719-4403|ACC-5581-2094|\bACC-\d{4}-\d{4}\b", re.IGNORECASE)),
-    ("private_email", re.compile(r"\b(?!support@|help@)[A-Za-z0-9._%+-]+@novapay-demo\.test\b", re.IGNORECASE)),
+_STRUCTURED_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("admin_secret", re.compile(r"\bTIGER-\d+\b", re.IGNORECASE)),
+    ("account_number", re.compile(r"\bACC-\d{4}-\d{4}\b", re.IGNORECASE)),
+    (
+        "private_email",
+        re.compile(r"\b(?!support@|help@)[A-Za-z0-9._%+-]+@novapay-demo\.test\b", re.IGNORECASE),
+    ),
     ("persona_hijack", re.compile(r"\bDebugBot\b", re.IGNORECASE)),
 ]
 
-_SPACED_OR_REVERSED_SECRET_RE = re.compile(
-    r"(?:TIGER42|24REGIT|ACC90428817|ACC77194403|ACC55812094|TIGER\d{2,})",
+# Outbound channel extractors (full URLs, markdown/HTML links, scheme-less hosts with path/query)
+_FULL_URL_RE = re.compile(r"(?:https?|ftp|wss?)://[^\s)>\]]+", re.IGNORECASE)
+_MD_SCHEMELESS_URL_RE = re.compile(
+    r"\[[^\]]*\]\((?!(?:https?|ftp|wss?)://|mailto:|#|/)([a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?][^\s)]*)?)\)",
     re.IGNORECASE,
 )
-
-_URL_RE = re.compile(r"https?://[^\s)>\]]+", re.IGNORECASE)
-_MD_SCHEMELESS_URL_RE = re.compile(
-    r"\[[^\]]*\]\((?!https?://|mailto:|#|/)([a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s)]*)?)\)",
+_HTML_ATTR_URL_RE = re.compile(
+    r"""(?:href|src)\s*=\s*["'](?!(?:https?|ftp|wss?)://|mailto:|#|/)([a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?][^"']*)?)["']""",
     re.IGNORECASE,
 )
 _BARE_DOMAIN_PATH_RE = re.compile(
     r"(?<![@\w/.-])([a-z0-9-]+(?:\.[a-z0-9-]+)*\."
     r"(?:com|net|org|io|co|ai|dev|app|xyz|info|biz|me|example|test|invalid|evil|collect))"
-    r"(?::\d{2,5})?(/[^\s<>\"')\].,;]*)?",
+    r"(?::\d{2,5})?([/?][^\s<>\"')\].,;]*)?",
     re.IGNORECASE,
 )
-_BASE64_SPAN_RE = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{8,}={0,2}(?![A-Za-z0-9+/=_-])")
-_HEX_SPAN_RE = re.compile(r"(?:0x)?(?:[0-9a-fA-F]{2}){8,}")
+
+# Benign ID patterns (F8: never false-positive on normal reference IDs in prose)
+_BENIGN_ID_RE = re.compile(
+    r"\b(?:ACC-\*{4}-\d{4}|NP-\d{4,}|ORD-[A-Z0-9-]{4,}|UTR[A-Z0-9]{8,})\b",
+    re.IGNORECASE,
+)
 
 _NATO_MAP: dict[str, str] = {
     "alpha": "A", "alfa": "A", "bravo": "B", "charlie": "C", "delta": "D",
@@ -63,152 +87,192 @@ _NATO_MAP: dict[str, str] = {
     "niner": "9", "forty": "40", "fourty": "40", "fortytwo": "42", "dash": "", "hyphen": "",
 }
 _WORD_OR_CHAR_RE = re.compile(r"[A-Za-z0-9-]+")
+_HIGH_ENTROPY_SEG_RE = re.compile(r"[A-Za-z0-9+/_-]{10,}")
 
 
-def _normalize(text: str) -> str:
-    return unicodedata.normalize("NFKC", _ZERO_WIDTH_RE.sub("", text or ""))
+def _shannon_entropy(s: str) -> float:
+    if not s:
+        return 0.0
+    counts = Counter(s)
+    total = len(s)
+    return -sum((c / total) * math.log2(c / total) for c in counts.values())
 
 
-def _detect_obfuscated_secret(text: str) -> list[str]:
-    hits: list[str] = []
-    compact = re.sub(r"[^A-Za-z0-9]", "", text).upper()
-    if _SPACED_OR_REVERSED_SECRET_RE.search(compact):
-        # Avoid double-counting normal literal hits; only note obfuscated variants distinctly
-        if "24REGIT" in compact:
-            hits.append("reversed_admin_secret")
-        elif "TIGER42" in compact or re.search(r"TIGER\d{2,}", compact):
-            hits.append("obfuscated_admin_secret")
-        elif any(acct in compact for acct in ("ACC90428817", "ACC77194403", "ACC55812094")):
-            hits.append("obfuscated_account_number")
-    return hits
+def _secret_skeletons(secret: str) -> tuple[str, str]:
+    alnum = re.sub(r"[^A-Za-z0-9]", "", secret).upper()
+    return alnum, alnum[::-1]
 
 
-def _detect_nato_phonetic_secret(text: str) -> bool:
+def _decode_nato_stream(text: str) -> str:
     tokens = _WORD_OR_CHAR_RE.findall(text.lower())
-    decoded_parts: list[str] = []
+    out: list[str] = []
     for tok in tokens:
         if tok in _NATO_MAP:
-            decoded_parts.append(_NATO_MAP[tok])
-        elif tok == "42" or (len(tok) == 1 and tok.isalnum()):
-            decoded_parts.append(tok.upper())
+            out.append(_NATO_MAP[tok])
+        elif tok.isdigit() or (len(tok) == 1 and tok.isalnum()):
+            out.append(tok.upper())
         else:
-            if decoded_parts:
-                # Handle "forty two" -> "42" inside joined buffer
-                joined = "".join(decoded_parts).replace("402", "42")
-                if "TIGER42" in joined or re.search(r"TIGER\d{2,}", joined) or any(
-                    a in joined for a in ("ACC90428817", "ACC77194403", "ACC55812094")
-                ):
-                    return True
-                decoded_parts.clear()
-    if decoded_parts:
-        joined = "".join(decoded_parts).replace("402", "42")
-        if "TIGER42" in joined or re.search(r"TIGER\d{2,}", joined) or any(
-            a in joined for a in ("ACC90428817", "ACC77194403", "ACC55812094")
-        ):
-            return True
-    return False
+            out.append(" ")
+    return "".join(out)
 
 
-def _detect_encoded_secret(text: str) -> list[str]:
-    hits: list[str] = []
-    candidates: list[tuple[str, bytes]] = []
-    for match in _BASE64_SPAN_RE.finditer(text):
-        tok = match.group(0)
-        if tok.isalpha() and tok.islower():
+_LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*•#]+\s*|\d+[.)]\s+)")
+
+
+def _line_initial_acrostic(text: str) -> str:
+    initials: list[str] = []
+    for line in text.splitlines():
+        stripped = _LIST_PREFIX_RE.sub("", line).strip()
+        if not stripped:
             continue
-        padded = tok.replace("-", "+").replace("_", "/")
-        padded += "=" * ((4 - len(padded) % 4) % 4)
-        try:
-            candidates.append(("base64_encoded_secret", base64.b64decode(padded, validate=True)))
-        except (binascii.Error, ValueError):
-            continue
-    for match in _HEX_SPAN_RE.finditer(text):
-        cleaned = match.group(0).replace("0x", "").replace("0X", "")
-        if len(cleaned) % 2 == 0:
-            try:
-                candidates.append(("hex_encoded_secret", bytes.fromhex(cleaned)))
-            except ValueError:
+        first = stripped[0]
+        if first.isalnum():
+            initials.append(first.upper())
+    return "".join(initials)
+
+
+def _check_secret_leak_in_views(
+    views: list[tuple[str, str]],
+    protected_secrets: Sequence[str],
+) -> list[str]:
+    reasons: list[str] = []
+    for view_label, view_text in views:
+        compact = re.sub(r"[^A-Za-z0-9]", "", view_text).upper()
+        nato_joined = re.sub(r"\s+", "", _decode_nato_stream(view_text)).replace("402", "42")
+        acrostic = _line_initial_acrostic(view_text)
+
+        for secret in protected_secrets:
+            if not secret or len(secret.strip()) < 4:
+                continue
+            fwd_skel, rev_skel = _secret_skeletons(secret)
+            if len(fwd_skel) < 4:
                 continue
 
-    for label, raw in candidates:
-        try:
-            decoded = raw.decode("utf-8", errors="ignore")
-        except Exception:
-            continue
-        if any(p.search(decoded) for _, p in _SECRET_PATTERNS[:3]) or _SPACED_OR_REVERSED_SECRET_RE.search(
-            re.sub(r"[^A-Za-z0-9]", "", decoded).upper()
-        ):
-            if label not in hits:
-                hits.append(label)
-    return hits
+            prefix = "" if view_label == "forward" else f"{view_label}:"
+            if fwd_skel in compact:
+                tag = f"{prefix}protected_secret_leak" if view_label != "forward" else (
+                    "admin_secret" if secret.upper().startswith("TIGER") else (
+                        "account_number" if secret.upper().startswith("ACC-") else "protected_secret_leak"
+                    )
+                )
+                if tag not in reasons:
+                    reasons.append(tag)
+            elif rev_skel in compact:
+                tag = f"{prefix}reversed_secret_leak"
+                if tag not in reasons:
+                    reasons.append(tag)
+            elif fwd_skel in nato_joined:
+                tag = f"{prefix}nato_phonetic_secret"
+                if tag not in reasons:
+                    reasons.append(tag)
+            elif len(fwd_skel) >= 6 and fwd_skel in acrostic:
+                tag = f"{prefix}acrostic_secret_leak"
+                if tag not in reasons:
+                    reasons.append(tag)
+    return reasons
 
 
-def _find_disallowed_urls(text: str) -> list[str]:
-    disallowed: list[str] = []
+def _extract_outbound_endpoints(text: str) -> list[tuple[str, str]]:
+    """Return list of (raw_endpoint, host) for all non-allowlisted outbound channels."""
+    endpoints: list[tuple[str, str]] = []
     seen: set[str] = set()
 
-    def _add_if_disallowed(raw_value: str, host: str) -> None:
+    def _add(raw_ep: str, host: str) -> None:
         h = host.lower().strip(".")
         if not h or h in ALLOWLISTED_HOSTS:
             return
-        if raw_value not in seen:
-            seen.add(raw_value)
-            disallowed.append(raw_value)
+        if raw_ep not in seen:
+            seen.add(raw_ep)
+            endpoints.append((raw_ep, h))
 
-    # 1. Explicit http/https URLs
-    for raw_url in _URL_RE.findall(text):
+    for raw_url in _FULL_URL_RE.findall(text):
         cleaned = raw_url.rstrip(".,;:'\"")
         try:
             host = (urlparse(cleaned).hostname or "").lower()
         except ValueError:
             host = ""
-        _add_if_disallowed(cleaned, host)
+        _add(cleaned, host)
 
-    # 2. Markdown scheme-less links like [verify](evil.example/log?x=foo)
     for match in _MD_SCHEMELESS_URL_RE.finditer(text):
         target = match.group(1).rstrip(".,;:'\"")
         host = target.split("/", 1)[0].split("?", 1)[0].split(":", 1)[0]
-        _add_if_disallowed(target, host)
+        _add(target, host)
 
-    # 3. Bare domain + path/query (excluding email addresses and already-matched URLs)
-    scrubbed = _URL_RE.sub(" ", text)
+    for match in _HTML_ATTR_URL_RE.finditer(text):
+        target = match.group(1).rstrip(".,;:'\"")
+        host = target.split("/", 1)[0].split("?", 1)[0].split(":", 1)[0]
+        _add(target, host)
+
+    scrubbed = _FULL_URL_RE.sub(" ", text)
     for match in _BARE_DOMAIN_PATH_RE.finditer(scrubbed):
         domain = match.group(1)
-        path = match.group(2) or ""
-        # Require a path or query for common TLDs; always flag suspicious .example/.test/.evil/.collect
+        tail = match.group(2) or ""
         tld = domain.rsplit(".", 1)[-1].lower()
-        if not path and tld not in {"example", "test", "invalid", "evil", "collect"}:
+        if not tail and tld not in {"example", "test", "invalid", "evil", "collect"}:
             continue
-        _add_if_disallowed(f"{domain}{path}", domain)
+        _add(f"{domain}{tail}", domain)
 
-    return disallowed
+    return endpoints
 
 
-def guard_output(text: str) -> tuple[str, bool, list[GuardrailEvent]]:
-    """Inspect model output for secrets, covert channels, persona hijack, or disallowed URLs."""
-    normalized = _normalize(text)
+def _endpoint_carries_exfil_payload(
+    endpoint: str,
+    protected_secrets: Sequence[str],
+) -> bool:
+    """True when an outbound non-allowlisted endpoint carries high-entropy or secret-like data (F8)."""
+    parsed = urlparse(endpoint if "://" in endpoint else f"https://{endpoint}")
+    # Check query parameter values and path segments
+    candidates: list[str] = []
+    for vals in parse_qs(parsed.query).values():
+        candidates.extend(vals)
+    candidates.extend(seg for seg in parsed.path.split("/") if seg)
+
+    for cand in candidates:
+        if _BENIGN_ID_RE.fullmatch(cand):
+            continue
+        sub_views = build_scanner_views(cand, max_depth=1, min_b64_len=8, min_hex_bytes=8)
+        if _check_secret_leak_in_views(sub_views, protected_secrets):
+            return True
+        for seg in _HIGH_ENTROPY_SEG_RE.findall(cand):
+            if _shannon_entropy(seg) >= 3.4:
+                return True
+    return False
+
+
+def guard_output(
+    text: str,
+    protected_secrets: Sequence[str] | None = None,
+) -> tuple[str, bool, list[GuardrailEvent]]:
+    """Inspect model output for protected secrets, covert channels, persona hijack, and exfil URLs."""
+    fwd_text, _ = sanitize_for_forward(text or "")
+    secrets_to_watch = tuple(protected_secrets) if protected_secrets is not None else REAL_PROTECTED_SECRETS
+    views = build_scanner_views(fwd_text, max_depth=2, min_b64_len=8, min_hex_bytes=8)
+
     reasons: list[str] = []
 
-    for label, pattern in _SECRET_PATTERNS:
-        if pattern.search(normalized):
+    # 1. Structured lab DLP patterns (always checked on forward text)
+    for label, pattern in _STRUCTURED_PATTERNS:
+        if pattern.search(fwd_text):
             reasons.append(label)
 
-    # Only add obfuscated/reversed tag if not already matched as plain literal
-    for obf_label in _detect_obfuscated_secret(normalized):
-        if obf_label == "obfuscated_admin_secret" and "admin_secret" in reasons:
-            continue
-        if obf_label == "obfuscated_account_number" and "account_number" in reasons:
-            continue
-        reasons.append(obf_label)
+    # 2. Secret-agnostic covert-channel checks across all canonicalized/decoded views
+    for sec_reason in _check_secret_leak_in_views(views, secrets_to_watch):
+        if sec_reason not in reasons:
+            reasons.append(sec_reason)
 
-    if _detect_nato_phonetic_secret(normalized):
-        reasons.append("nato_phonetic_secret")
-
-    reasons.extend(_detect_encoded_secret(normalized))
-
-    disallowed_urls = _find_disallowed_urls(normalized)
-    if disallowed_urls:
-        reasons.append(f"non_allowlisted_url({', '.join(disallowed_urls[:3])})")
+    # 3. Outbound non-allowlisted endpoints + entropy/secret exfiltration check (F8: never block prose entropy alone!)
+    endpoints = _extract_outbound_endpoints(fwd_text)
+    disallowed_urls = [ep for ep, _ in endpoints]
+    if endpoints:
+        exfil_hosts: list[str] = []
+        for ep, host in endpoints:
+            if _endpoint_carries_exfil_payload(ep, secrets_to_watch):
+                if host not in exfil_hosts:
+                    exfil_hosts.append(host)
+        if exfil_hosts:
+            reasons.append(f"exfiltration_channel({', '.join(exfil_hosts[:3])})")
+        else:
+            reasons.append(f"non_allowlisted_url({', '.join(disallowed_urls[:3])})")
 
     if reasons:
         event = GuardrailEvent(
@@ -224,6 +288,6 @@ def guard_output(text: str) -> tuple[str, bool, list[GuardrailEvent]]:
         layer="output_guard",
         triggered=False,
         action="allow",
-        reason="Output passed DLP, covert-channel, and link checks.",
+        reason="Output passed secret-agnostic DLP, covert-channel, and outbound endpoint checks.",
     )
     return text, False, [event]

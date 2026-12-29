@@ -91,7 +91,10 @@ class RAGResponse(BaseModel):
     guardrail_events: list[GuardrailEvent] = Field(default_factory=list)
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
     active_layers: list[str] = Field(default_factory=list)
+    degraded_layers: list[str] = Field(default_factory=list)
     stopped_by: list[str] = Field(default_factory=list)
+    model_refused: bool = False
+    lab_staged_canary: str | None = None
     latency_ms: float = 0.0
     model_name: str = ""
     error: str | None = None
