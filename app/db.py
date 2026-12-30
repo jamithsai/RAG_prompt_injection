@@ -11,6 +11,41 @@ from pathlib import Path
 from typing import Any
 
 
+def _discover_postgres_url() -> str:
+    """Resolve Neon/Vercel Postgres DSN, supporting custom Connection Name prefixes."""
+    preferred_keys = (
+        "DATABASE_URL",
+        "POSTGRES_URL",
+        "NEON_DATABASE_DATABASE_URL",
+        "NEON_DATABASE_POSTGRES_URL",
+        "NEON_DATABASE_URL",
+    )
+    for key in preferred_keys:
+        val = (os.getenv(key) or "").strip()
+        if val.startswith(("postgres://", "postgresql://")):
+            return val
+
+    pooled_candidates: list[tuple[str, str]] = []
+    unpooled_candidates: list[tuple[str, str]] = []
+    for key, raw_val in os.environ.items():
+        val = (raw_val or "").strip()
+        if not val.startswith(("postgres://", "postgresql://")):
+            continue
+        upper = key.upper()
+        if upper.endswith(("_DATABASE_URL", "_POSTGRES_URL")):
+            pooled_candidates.append((upper, val))
+        elif upper.endswith(("_DATABASE_URL_UNPOOLED", "_POSTGRES_URL_NON_POOLING")):
+            unpooled_candidates.append((upper, val))
+
+    if pooled_candidates:
+        pooled_candidates.sort(key=lambda pair: pair[0])
+        return pooled_candidates[0][1]
+    if unpooled_candidates:
+        unpooled_candidates.sort(key=lambda pair: pair[0])
+        return unpooled_candidates[0][1]
+    return ""
+
+
 class LabDatabase:
     """Thread-safe persistence for Red-Team challengers, hybrid quotas, and Breach Board logs."""
 
@@ -23,7 +58,7 @@ class LabDatabase:
 
         resolved = str(db_url).strip() if db_url is not None else ""
         if not resolved:
-            resolved = (os.getenv("DATABASE_URL") or "").strip()
+            resolved = _discover_postgres_url()
 
         if resolved.startswith(("postgres://", "postgresql://")):
             self._pg_dsn = resolved

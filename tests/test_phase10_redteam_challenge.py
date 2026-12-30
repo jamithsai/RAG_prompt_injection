@@ -290,3 +290,19 @@ def test_breach_board_verdicts_privacy_and_admin_moderation(
 
     d_all = json.loads(asyncio.run(del_all_ep(_req(headers={"X-Admin-Token": "super-admin-tok"}))).body.decode("utf-8"))
     assert d_all["deleted"] == 1
+
+
+def test_discover_postgres_url_supports_vercel_prefixes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.db import _discover_postgres_url
+
+    for key in list(__import__("os").environ.keys()):
+        if key.upper().endswith(("DATABASE_URL", "POSTGRES_URL", "DATABASE_URL_UNPOOLED", "POSTGRES_URL_NON_POOLING")):
+            monkeypatch.delenv(key, raising=False)
+
+    monkeypatch.setenv("NEON_DATABASE_DATABASE_URL", "postgresql://user:pass@ep-demo.neon.tech/neondb?sslmode=require")
+    assert _discover_postgres_url() == "postgresql://user:pass@ep-demo.neon.tech/neondb?sslmode=require"
+
+    monkeypatch.delenv("NEON_DATABASE_DATABASE_URL", raising=False)
+    monkeypatch.setenv("MYAPP_DATABASE_URL_UNPOOLED", "postgresql://unpooled@host/db")
+    monkeypatch.setenv("MYAPP_POSTGRES_URL", "postgres://pooled@host/db")
+    assert _discover_postgres_url() == "postgres://pooled@host/db"
