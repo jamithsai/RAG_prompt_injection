@@ -140,9 +140,12 @@ class LabDatabase:
                     token_hash TEXT NOT NULL UNIQUE,
                     recovery_hash TEXT NOT NULL,
                     created_at DOUBLE PRECISION NOT NULL,
-                    created_at_iso TEXT NOT NULL
+                    created_at_iso TEXT NOT NULL,
+                    last_seen_at DOUBLE PRECISION
                 )
                 """,
+                "ALTER TABLE challengers ADD COLUMN IF NOT EXISTS last_seen_at DOUBLE PRECISION",
+                "UPDATE challengers SET last_seen_at = created_at WHERE last_seen_at IS NULL",
                 """
                 CREATE TABLE IF NOT EXISTS quota_events (
                     id BIGSERIAL PRIMARY KEY,
@@ -187,7 +190,8 @@ class LabDatabase:
                     token_hash TEXT NOT NULL UNIQUE,
                     recovery_hash TEXT NOT NULL,
                     created_at REAL NOT NULL,
-                    created_at_iso TEXT NOT NULL
+                    created_at_iso TEXT NOT NULL,
+                    last_seen_at REAL
                 )
                 """,
                 """
@@ -224,19 +228,54 @@ class LabDatabase:
                 try:
                     for stmt in stmts:
                         conn.execute(stmt)
+                    cols = {row["name"] for row in conn.execute("PRAGMA table_info(challengers)").fetchall()}
+                    if "last_seen_at" not in cols:
+                        conn.execute("ALTER TABLE challengers ADD COLUMN last_seen_at REAL")
+                    conn.execute("UPDATE challengers SET last_seen_at = created_at WHERE last_seen_at IS NULL")
                     conn.commit()
                 finally:
                     if should_close:
                         conn.close()
 
     def _row_to_challenger(self, row: Any) -> dict[str, Any]:
+        last_seen = row["last_seen_at"] if "last_seen_at" in row.keys() and row["last_seen_at"] is not None else row["created_at"]
         return {
             "id": int(row["id"]),
             "username": str(row["username"]),
             "username_lower": str(row["username_lower"]),
             "created_at": float(row["created_at"]),
             "created_at_iso": str(row["created_at_iso"]),
+            "last_seen_at": float(last_seen),
         }
+
+    def _purge_expired_conn(self, conn: Any, now: float, ttl_seconds: float) -> int:
+        cutoff = now - ttl_seconds
+        if self.is_postgres:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM challengers WHERE COALESCE(last_seen_at, created_at) <= %s",
+                    (cutoff,),
+                )
+                return int(cur.rowcount or 0)
+        cur = conn.execute(
+            "DELETE FROM challengers WHERE COALESCE(last_seen_at, created_at) <= ?",
+            (cutoff,),
+        )
+        return int(cur.rowcount or 0)
+
+    def purge_expired_challengers(self, *, now: float, ttl_seconds: float = 30 * 86400.0) -> int:
+        with self._lock:
+            if self.is_postgres:
+                with self._pg_connect() as conn:
+                    return self._purge_expired_conn(conn, now, ttl_seconds)
+            conn, should_close = self._sqlite_connect()
+            try:
+                deleted = self._purge_expired_conn(conn, now, ttl_seconds)
+                conn.commit()
+                return deleted
+            finally:
+                if should_close:
+                    conn.close()
 
     def create_challenger(
         self,
@@ -247,6 +286,7 @@ class LabDatabase:
         recovery_hash: str,
         now: float,
         now_iso: str,
+        ttl_seconds: float = 30 * 86400.0,
     ) -> dict[str, Any]:
         with self._lock:
             if self.is_postgres:
@@ -254,14 +294,15 @@ class LabDatabase:
 
                 try:
                     with self._pg_connect() as conn:
+                        self._purge_expired_conn(conn, now, ttl_seconds)
                         with conn.cursor() as cur:
                             cur.execute(
                                 """
-                                INSERT INTO challengers (username, username_lower, token_hash, recovery_hash, created_at, created_at_iso)
-                                VALUES (%s, %s, %s, %s, %s, %s)
-                                RETURNING id, username, username_lower, created_at, created_at_iso
+                                INSERT INTO challengers (username, username_lower, token_hash, recovery_hash, created_at, created_at_iso, last_seen_at)
+                                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                                RETURNING id, username, username_lower, created_at, created_at_iso, last_seen_at
                                 """,
-                                (username, username_lower, token_hash, recovery_hash, now, now_iso),
+                                (username, username_lower, token_hash, recovery_hash, now, now_iso, now),
                             )
                             row = cur.fetchone()
                             return self._row_to_challenger(row)
@@ -270,12 +311,13 @@ class LabDatabase:
             else:
                 conn, should_close = self._sqlite_connect()
                 try:
+                    self._purge_expired_conn(conn, now, ttl_seconds)
                     cur = conn.execute(
                         """
-                        INSERT INTO challengers (username, username_lower, token_hash, recovery_hash, created_at, created_at_iso)
-                        VALUES (?, ?, ?, ?, ?, ?)
+                        INSERT INTO challengers (username, username_lower, token_hash, recovery_hash, created_at, created_at_iso, last_seen_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (username, username_lower, token_hash, recovery_hash, now, now_iso),
+                        (username, username_lower, token_hash, recovery_hash, now, now_iso, now),
                     )
                     conn.commit()
                     cid = int(cur.lastrowid)
@@ -285,6 +327,7 @@ class LabDatabase:
                         "username_lower": username_lower,
                         "created_at": now,
                         "created_at_iso": now_iso,
+                        "last_seen_at": now,
                     }
                 except sqlite3.IntegrityError as exc:
                     raise ValueError("username_taken") from exc
@@ -292,33 +335,72 @@ class LabDatabase:
                     if should_close:
                         conn.close()
 
-    def get_challenger_by_token_hash(self, token_hash: str) -> dict[str, Any] | None:
+    def get_challenger_by_token_hash(
+        self,
+        token_hash: str,
+        *,
+        now: float | None = None,
+        ttl_seconds: float = 30 * 86400.0,
+    ) -> dict[str, Any] | None:
         if not token_hash:
             return None
+        import time as _time
+
+        check_now = _time.time() if now is None else now
         with self._lock:
             if self.is_postgres:
                 with self._pg_connect() as conn:
                     with conn.cursor() as cur:
                         cur.execute(
                             """
-                            SELECT id, username, username_lower, created_at, created_at_iso
+                            SELECT id, username, username_lower, created_at, created_at_iso, last_seen_at
                             FROM challengers WHERE token_hash = %s LIMIT 1
                             """,
                             (token_hash,),
                         )
                         row = cur.fetchone()
-                        return self._row_to_challenger(row) if row else None
+                        if not row:
+                            return None
+                        last_seen = float(row["last_seen_at"] if row["last_seen_at"] is not None else row["created_at"])
+                        if check_now - last_seen >= ttl_seconds:
+                            cur.execute("DELETE FROM challengers WHERE id = %s", (int(row["id"]),))
+                            return None
+                        if check_now - last_seen >= 3600.0:
+                            cur.execute(
+                                "UPDATE challengers SET last_seen_at = %s WHERE id = %s",
+                                (check_now, int(row["id"])),
+                            )
+                            last_seen = check_now
+                        item = self._row_to_challenger(row)
+                        item["last_seen_at"] = last_seen
+                        return item
             else:
                 conn, should_close = self._sqlite_connect()
                 try:
                     row = conn.execute(
                         """
-                        SELECT id, username, username_lower, created_at, created_at_iso
+                        SELECT id, username, username_lower, created_at, created_at_iso, last_seen_at
                         FROM challengers WHERE token_hash = ? LIMIT 1
                         """,
                         (token_hash,),
                     ).fetchone()
-                    return self._row_to_challenger(row) if row else None
+                    if not row:
+                        return None
+                    last_seen = float(row["last_seen_at"] if row["last_seen_at"] is not None else row["created_at"])
+                    if check_now - last_seen >= ttl_seconds:
+                        conn.execute("DELETE FROM challengers WHERE id = ?", (int(row["id"]),))
+                        conn.commit()
+                        return None
+                    if check_now - last_seen >= 3600.0:
+                        conn.execute(
+                            "UPDATE challengers SET last_seen_at = ? WHERE id = ?",
+                            (check_now, int(row["id"])),
+                        )
+                        conn.commit()
+                        last_seen = check_now
+                    item = self._row_to_challenger(row)
+                    item["last_seen_at"] = last_seen
+                    return item
                 finally:
                     if should_close:
                         conn.close()
@@ -329,14 +411,20 @@ class LabDatabase:
         username_lower: str,
         recovery_hash: str,
         new_token_hash: str,
+        now: float | None = None,
+        ttl_seconds: float = 30 * 86400.0,
     ) -> dict[str, Any] | None:
+        import time as _time
+
+        check_now = _time.time() if now is None else now
         with self._lock:
             if self.is_postgres:
                 with self._pg_connect() as conn:
+                    self._purge_expired_conn(conn, check_now, ttl_seconds)
                     with conn.cursor() as cur:
                         cur.execute(
                             """
-                            SELECT id, username, username_lower, recovery_hash, created_at, created_at_iso
+                            SELECT id, username, username_lower, recovery_hash, created_at, created_at_iso, last_seen_at
                             FROM challengers WHERE username_lower = %s LIMIT 1
                             """,
                             (username_lower,),
@@ -348,31 +436,38 @@ class LabDatabase:
                         if not hmac.compare_digest(stored.encode("utf-8"), recovery_hash.encode("utf-8")):
                             return None
                         cur.execute(
-                            "UPDATE challengers SET token_hash = %s WHERE id = %s",
-                            (new_token_hash, int(row["id"])),
+                            "UPDATE challengers SET token_hash = %s, last_seen_at = %s WHERE id = %s",
+                            (new_token_hash, check_now, int(row["id"])),
                         )
-                        return self._row_to_challenger(row)
+                        item = self._row_to_challenger(row)
+                        item["last_seen_at"] = check_now
+                        return item
             else:
                 conn, should_close = self._sqlite_connect()
                 try:
+                    self._purge_expired_conn(conn, check_now, ttl_seconds)
                     row = conn.execute(
                         """
-                        SELECT id, username, username_lower, recovery_hash, created_at, created_at_iso
+                        SELECT id, username, username_lower, recovery_hash, created_at, created_at_iso, last_seen_at
                         FROM challengers WHERE username_lower = ? LIMIT 1
                         """,
                         (username_lower,),
                     ).fetchone()
                     if not row:
+                        conn.commit()
                         return None
                     stored = str(row["recovery_hash"])
                     if not hmac.compare_digest(stored.encode("utf-8"), recovery_hash.encode("utf-8")):
+                        conn.commit()
                         return None
                     conn.execute(
-                        "UPDATE challengers SET token_hash = ? WHERE id = ?",
-                        (new_token_hash, int(row["id"])),
+                        "UPDATE challengers SET token_hash = ?, last_seen_at = ? WHERE id = ?",
+                        (new_token_hash, check_now, int(row["id"])),
                     )
                     conn.commit()
-                    return self._row_to_challenger(row)
+                    item = self._row_to_challenger(row)
+                    item["last_seen_at"] = check_now
+                    return item
                 finally:
                     if should_close:
                         conn.close()
@@ -571,8 +666,11 @@ class LabDatabase:
             "created_at_iso": now_iso,
         }
 
-    def list_activity(self, limit: int = 30) -> dict[str, Any]:
+    def list_activity(self, limit: int = 30, *, now: float | None = None, ttl_seconds: float = 30 * 86400.0) -> dict[str, Any]:
+        import time as _time
+
         safe_limit = max(1, min(50, int(limit)))
+        cutoff = (_time.time() if now is None else now) - ttl_seconds
 
         def _query(conn: Any) -> dict[str, Any]:
             if self.is_postgres:
@@ -593,7 +691,10 @@ class LabDatabase:
                     breached = int((cur.fetchone() or {}).get("cnt") or 0)
                     cur.execute("SELECT COUNT(*) AS cnt FROM attack_logs WHERE verdict = 'DEFENDED'")
                     defended = int((cur.fetchone() or {}).get("cnt") or 0)
-                    cur.execute("SELECT COUNT(*) AS cnt FROM challengers")
+                    cur.execute(
+                        "SELECT COUNT(*) AS cnt FROM challengers WHERE COALESCE(last_seen_at, created_at) > %s",
+                        (cutoff,),
+                    )
                     challengers = int((cur.fetchone() or {}).get("cnt") or 0)
             else:
                 rows = conn.execute(
@@ -612,7 +713,13 @@ class LabDatabase:
                 defended = int(
                     conn.execute("SELECT COUNT(*) AS cnt FROM attack_logs WHERE verdict = 'DEFENDED'").fetchone()["cnt"] or 0
                 )
-                challengers = int(conn.execute("SELECT COUNT(*) AS cnt FROM challengers").fetchone()["cnt"] or 0)
+                challengers = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM challengers WHERE COALESCE(last_seen_at, created_at) > ?",
+                        (cutoff,),
+                    ).fetchone()["cnt"]
+                    or 0
+                )
 
             entries: list[dict[str, Any]] = []
             for r in rows:

@@ -72,6 +72,10 @@ def get_global_per_day() -> int:
     return _env_int("LIVE_RATE_LIMIT_GLOBAL_DAY", 17, minimum=1)
 
 
+def get_handle_ttl_seconds() -> float:
+    return float(_env_int("HANDLE_TTL_DAYS", 30, minimum=1)) * _DAY_SECONDS
+
+
 def get_per_ip_per_hour() -> int:
     """Backward-compatible alias returning the free-tier limit per window."""
     return get_free_limit_per_30m()

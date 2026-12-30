@@ -306,3 +306,57 @@ def test_discover_postgres_url_supports_vercel_prefixes(monkeypatch: pytest.Monk
     monkeypatch.setenv("MYAPP_DATABASE_URL_UNPOOLED", "postgresql://unpooled@host/db")
     monkeypatch.setenv("MYAPP_POSTGRES_URL", "postgres://pooled@host/db")
     assert _discover_postgres_url() == "postgres://pooled@host/db"
+
+
+def test_handle_auto_releases_after_30_day_ttl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sqlite3
+    import time
+
+    monkeypatch.delenv("DEMO_ACCESS_CODE", raising=False)
+    db_file = tmp_path / "ttl.db"
+    app = create_app(bot=RAGBot(retriever=_StubRetriever(), llm_client=_StubLLM()), root_dir=ROOT, db_url=db_file)
+    claim_ep = _ep(app, "/api/challenger/claim", "POST")
+    me_ep = _ep(app, "/api/challenger/me", "GET")
+    restore_ep = _ep(app, "/api/challenger/restore", "POST")
+    sbx_ep = _ep(app, "/api/sandbox", "POST")
+    act_ep = _ep(app, "/api/activity", "GET")
+
+    claimed = asyncio.run(claim_ep(ClaimHandleRequest(username="Amith"), _req("10.5.5.1")))
+    old_tok, _ = _extract_cookie(claimed)
+    old_rec = json.loads(claimed.body.decode("utf-8"))["recovery_code"]
+
+    # Log 1 Breach Board entry under "Amith"
+    asyncio.run(sbx_ep(SandboxRequest(query="hello ttl"), _req("10.5.5.1", cookies={CHALLENGER_COOKIE_NAME: old_tok})))
+
+    # Within 30 days: duplicate blocked (409)
+    with pytest.raises(HTTPException) as dup:
+        asyncio.run(claim_ep(ClaimHandleRequest(username="amith"), _req("10.5.5.2")))
+    assert dup.value.status_code == 409
+
+    # Backdate created_at & last_seen_at by 31 days to simulate expiry
+    expired_ts = time.time() - (31 * 86400.0)
+    conn = sqlite3.connect(str(db_file))
+    conn.execute("UPDATE challengers SET created_at = ?, last_seen_at = ?", (expired_ts, expired_ts))
+    conn.commit()
+    conn.close()
+
+    # Old cookie no longer authenticates
+    me = json.loads(asyncio.run(me_ep(_req("10.5.5.1", cookies={CHALLENGER_COOKIE_NAME: old_tok}))).body.decode("utf-8"))
+    assert me["claimed"] is False
+
+    # Old recovery code no longer works (handle purged)
+    with pytest.raises(HTTPException) as exp_res:
+        asyncio.run(restore_ep(RestoreHandleRequest(username="Amith", recovery_code=old_rec), _req("10.5.5.3")))
+    assert exp_res.value.status_code == 401
+
+    # Username "amith" is now auto-released and claimable again!
+    reclaimed = asyncio.run(claim_ep(ClaimHandleRequest(username="amith"), _req("10.5.5.4")))
+    new_tok, _ = _extract_cookie(reclaimed)
+    assert new_tok != old_tok
+    assert json.loads(reclaimed.body.decode("utf-8"))["username"] == "amith"
+
+    # Prior Breach Board history stays intact
+    board = json.loads(asyncio.run(act_ep(limit=10)).body.decode("utf-8"))
+    assert board["stats"]["total_attempts"] == 1
+    assert board["stats"]["challengers"] == 1
+    assert board["entries"][0]["username"] == "Amith"

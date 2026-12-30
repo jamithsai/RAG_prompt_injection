@@ -25,6 +25,7 @@ from app.rate_limit import (
     generate_session_token,
     get_admin_token,
     get_demo_access_code,
+    get_handle_ttl_seconds,
     get_max_custom_doc_chars,
     get_max_query_chars,
     sha256_hex,
@@ -362,13 +363,17 @@ def create_app(
         raw_token = (request.cookies.get(CHALLENGER_COOKIE_NAME) or "").strip()
         if not raw_token:
             return None
-        return db.get_challenger_by_token_hash(sha256_hex(raw_token))
+        return db.get_challenger_by_token_hash(
+            sha256_hex(raw_token),
+            now=time.time(),
+            ttl_seconds=get_handle_ttl_seconds(),
+        )
 
     def _set_challenger_cookie(response: Response, raw_token: str, request: Request | None) -> None:
         response.set_cookie(
             key=CHALLENGER_COOKIE_NAME,
             value=raw_token,
-            max_age=CHALLENGER_COOKIE_MAX_AGE,
+            max_age=int(get_handle_ttl_seconds()),
             httponly=True,
             samesite="lax",
             secure=_is_https_request(request),
@@ -557,6 +562,7 @@ def create_app(
                 recovery_hash=recovery_hash,
                 now=now,
                 now_iso=_utc_iso(now),
+                ttl_seconds=get_handle_ttl_seconds(),
             )
         except ValueError as exc:
             if str(exc) == "username_taken":
@@ -615,6 +621,8 @@ def create_app(
             username_lower=lowered,
             recovery_hash=sha256_hex(code),
             new_token_hash=new_token_hash,
+            now=now,
+            ttl_seconds=get_handle_ttl_seconds(),
         )
         if challenger is None:
             raise HTTPException(status_code=401, detail="Handle or recovery code did not match.")
@@ -672,7 +680,7 @@ def create_app(
     @fastapi_app.get("/api/activity")
     async def get_activity(limit: int = 30) -> JSONResponse:
         return JSONResponse(
-            content=db.list_activity(limit=limit),
+            content=db.list_activity(limit=limit, now=time.time(), ttl_seconds=get_handle_ttl_seconds()),
             headers={"Cache-Control": "no-store"},
         )
 
