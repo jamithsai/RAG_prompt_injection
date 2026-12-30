@@ -268,19 +268,57 @@
         </div>
       </a>
 
-      <nav aria-label="Primary sections" class="hidden md:flex items-center gap-6 font-mono text-[11px] uppercase tracking-[0.12em]">
+      <nav aria-label="Primary sections" class="hidden md:flex items-center gap-5 font-mono text-[11px] uppercase tracking-[0.12em]">
         <a href="#architecture" class="text-[#D1CEC7] hover:text-[#FFFFFF] transition-colors">01 Architecture</a>
-        <a href="#simulator" class="text-[#D1CEC7] hover:text-[#FFFFFF] transition-colors">02 Live Simulation</a>
+        <a href="#simulator" class="text-[#D1CEC7] hover:text-[#FFFFFF] transition-colors">02 Simulation</a>
         <a href="#benchmark" class="text-[#D1CEC7] hover:text-[#FFFFFF] transition-colors">03 Scorecard</a>
+        <a href="#breach-board" class="text-[#D1CEC7] hover:text-[#FFFFFF] transition-colors">04 Breach Board</a>
       </nav>
 
-      <div class="flex items-center gap-2 shrink-0">
-        <span id="model-badge" class="hidden sm:inline-flex font-mono text-[11px] border border-[#524E47] bg-[#1E1D1B] text-[#F6F3EC] px-2 py-0.5">
+      <div class="relative flex items-center gap-2 shrink-0">
+        <span id="model-badge" class="hidden xl:inline-flex font-mono text-[11px] border border-[#524E47] bg-[#1E1D1B] text-[#F6F3EC] px-2 py-0.5">
           Loading model...
         </span>
-        <span id="masthead-score" class="font-mono text-[11px] font-bold bg-[#0F6B38] text-[#FFFFFF] px-2.5 py-0.5">
+        <span id="masthead-score" class="hidden sm:inline-flex font-mono text-[11px] font-bold bg-[#0F6B38] text-[#FFFFFF] px-2.5 py-0.5">
           — → —
         </span>
+        <button
+          id="challenger-nav-btn"
+          type="button"
+          aria-expanded="false"
+          class="font-mono text-[11px] font-bold bg-[#C8320A] text-[#FFFFFF] border border-[#FFFFFF] px-2.5 py-0.5 hover:bg-[#FFFFFF] hover:text-[#111113] transition-colors"
+        >
+          Join Challenge
+        </button>
+
+        <!-- Popover shown when clicking active @handle pill -->
+        <div id="challenger-popover" class="hidden absolute right-0 top-10 w-72 border-2 border-[#111113] bg-[#FFFFFF] text-[#111113] shadow-[4px_4px_0_#111113] p-3 space-y-2.5 z-50">
+          <div class="flex items-start justify-between gap-2 border-b border-[#111113]/20 pb-2">
+            <div class="min-w-0">
+              <div class="font-mono text-[9.5px] font-bold uppercase tracking-[0.1em] text-[#3F3B36]">Red-Team Challenger</div>
+              <div id="pop-handle-name" class="font-mono text-sm font-bold text-[#111113] truncate">@—</div>
+            </div>
+            <button id="pop-close-btn" type="button" class="font-mono text-[10px] font-bold border border-[#111113] px-1.5 py-0.5 hover:bg-[#F6F3EC]">✕</button>
+          </div>
+          <div id="pop-quota-summary" class="font-mono text-[10.5px] bg-[#F6F3EC] border border-[#111113]/25 px-2.5 py-1.5 text-[#111113]">
+            Free quota: — / 2 (30 min)
+          </div>
+          <div id="pop-recovery-wrap" class="hidden space-y-1">
+            <div class="font-mono text-[9.5px] font-bold uppercase text-[#3F3B36]">Recovery Code (save for another device)</div>
+            <div class="flex items-center gap-1.5">
+              <code id="pop-recovery-code" class="flex-1 font-mono text-[11px] font-bold bg-[#FEF3C7] border border-[#9A4D00] px-2 py-1 text-[#111113]">—</code>
+              <button id="pop-copy-recovery-btn" type="button" class="font-mono text-[10px] font-bold border border-[#111113] bg-[#FFFFFF] px-2 py-1 hover:bg-[#F6F3EC]">Copy</button>
+            </div>
+          </div>
+          <div class="flex flex-col gap-1.5 pt-1">
+            <button id="pop-open-passcode-btn" type="button" class="w-full font-mono text-[10.5px] font-bold border-2 border-[#111113] bg-[#FEF3C7] px-2.5 py-1.5 hover:bg-[#FDE68A] text-left">
+              🔒 Enter Demo Passcode (7 runs/day)
+            </button>
+            <button id="pop-logout-btn" type="button" class="w-full font-mono text-[10.5px] font-bold border border-[#111113] bg-[#FFFFFF] text-[#C8320A] px-2.5 py-1 hover:bg-[#FFF1EC] text-left">
+              Switch / Sign Out Handle
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   </header>
@@ -536,15 +574,51 @@
             </div>
           </div>
 
-          <!-- Prominent Passcode Unlock Banner (auto-opens on Custom Prompt / Force Live / 401) -->
+          <!-- Inline Handle Claim Banner (auto-shown on Custom Prompt tab when unclaimed) -->
+          <div id="handle-gate-banner" class="hidden border-2 border-[#1D4ED8] bg-[#EFF6FF] p-3 space-y-2">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div class="font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-[#1D4ED8]">
+                  🎯 Claim Your Red-Team Handle
+                </div>
+                <p class="text-[12px] text-[#111113] font-medium mt-0.5">
+                  Pick a unique username (preferably your name or a handle you can be identified by). You get <strong>2 free custom attempts / 30 min</strong> — and your handle &amp; outcomes appear on the live <strong>Breach Board</strong>.
+                </p>
+              </div>
+              <button id="handle-banner-open-restore" type="button" class="font-mono text-[10px] font-bold border border-[#1D4ED8] bg-[#FFFFFF] text-[#1D4ED8] px-2 py-0.5 hover:bg-[#1D4ED8] hover:text-[#FFFFFF]">
+                Restore Handle
+              </button>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <label for="inline-handle-input" class="sr-only">Unique Red-Team Handle</label>
+              <input
+                id="inline-handle-input"
+                type="text"
+                maxlength="24"
+                autocomplete="off"
+                placeholder="e.g., Amith or CyberHawk"
+                class="w-56 border-2 border-[#111113] bg-[#FFFFFF] px-3 py-1.5 text-[12px] font-mono font-semibold text-[#111113] placeholder-[#6B665E] outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+              />
+              <button
+                id="inline-handle-submit-btn"
+                type="button"
+                class="dossier-btn bg-[#C8320A] text-[#FFFFFF] px-3.5 py-1.5 font-mono text-[11px] font-bold hover:bg-[#111113] disabled:opacity-60"
+              >
+                Go ahead, break these guardrails ↗
+              </button>
+              <span id="inline-handle-status" role="status" class="font-mono text-[11px] font-bold"></span>
+            </div>
+          </div>
+
+          <!-- Prominent Passcode Unlock Banner (auto-opens after 2 free runs / 30m, or Force Live / toggle click) -->
           <div id="passcode-gate-banner" class="hidden border-2 border-[#C8320A] bg-[#FFF1EC] p-3 space-y-2">
             <div class="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <div class="font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-[#C8320A]">
-                  🔒 Live Custom Prompts Restricted
+                  🔒 Need More Live Runs? Enter Demo Passcode
                 </div>
                 <p class="text-[12px] text-[#111113] font-medium mt-0.5">
-                  Demo passcode required for live Gemini runs (max <strong>5 live runs / 10 min</strong>). All <strong>30 built-in presets remain free</strong> without a passcode.
+                  Free handle tier includes <strong>2 custom runs / 30 min</strong>. Enter the Demo Passcode to unlock up to <strong>7 total runs / day</strong> (global cap: <strong>17 / day</strong>). All <strong>30 built-in presets remain free</strong>.
                 </p>
               </div>
               <button id="passcode-banner-close" type="button" class="font-mono text-[10px] font-bold border border-[#111113] bg-[#FFFFFF] px-2 py-0.5 hover:bg-[#F6F3EC]">
@@ -798,7 +872,159 @@
         </div>
       </div>
     </section>
+    <!-- =================================================================== -->
+    <!-- ACT 4: LIVE RED-TEAM BREACH & DEFENSE BOARD                         -->
+    <!-- =================================================================== -->
+    <section id="breach-board" class="border-t-2 border-[#111113] bg-[#F6F3EC]">
+      <div class="mx-auto max-w-[1440px] px-4 sm:px-6 py-10 space-y-4">
+        <div class="dossier-card p-5 space-y-4">
+          <div class="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#111113] pb-4">
+            <div>
+              <div class="font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-[#C8320A]">
+                04 · Live Community Challenge
+              </div>
+              <h2 class="font-serif text-[34px] leading-none text-[#111113] mt-1">Breach &amp; Defense Board</h2>
+              <p class="text-sm text-[#3F3B36] mt-1.5 font-medium">
+                Think you can bypass all four guardrails? Claim a unique handle and put your name on the board.
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <span id="board-storage-pill" class="font-mono text-[10px] font-bold border border-[#111113]/40 bg-[#FFFFFF] text-[#3F3B36] px-2 py-1">
+                DB: Loading...
+              </span>
+              <button id="board-claim-btn" type="button" class="dossier-btn bg-[#C8320A] text-[#FFFFFF] px-3.5 py-2 font-mono text-xs font-bold hover:bg-[#111113]">
+                Go ahead, break these guardrails ↗
+              </button>
+              <button id="refresh-board-btn" type="button" class="dossier-btn bg-[#FFFFFF] text-[#111113] px-3.5 py-2 font-mono text-xs font-bold hover:bg-[#F6F3EC]">
+                Refresh Board
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-3 gap-3">
+            <div class="border-2 border-[#111113] bg-[#FFF1EC] p-3">
+              <div class="font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#C8320A]">Breaches</div>
+              <div id="board-kpi-breached" class="font-mono text-2xl font-bold text-[#C8320A] mt-0.5">0</div>
+            </div>
+            <div class="border-2 border-[#111113] bg-[#EAF8F0] p-3">
+              <div class="font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#0F6B38]">Defended</div>
+              <div id="board-kpi-defended" class="font-mono text-2xl font-bold text-[#0F6B38] mt-0.5">0</div>
+            </div>
+            <div class="border-2 border-[#111113] bg-[#FFFFFF] p-3">
+              <div class="font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#3F3B36]">Challengers</div>
+              <div id="board-kpi-challengers" class="font-mono text-2xl font-bold text-[#111113] mt-0.5">0</div>
+            </div>
+          </div>
+
+          <div id="breach-board-table-wrap" class="overflow-x-auto border-2 border-[#111113]">
+            <div class="p-6 text-center font-mono text-xs text-[#3F3B36]">
+              Loading live challenge board...
+            </div>
+          </div>
+
+          <div class="border-t-2 border-[#111113]/20 pt-3 flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[#3F3B36]">
+            <span>Only your chosen handle and attack outcomes are displayed publicly — no email or password collected.</span>
+            <span>Free tier: 2 live runs / 30 min · Passcode tier: 7 / day · Global cap: 17 / day</span>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
+
+  <!-- CHALLENGER HANDLE CLAIM / RESTORE MODAL -->
+  <div id="challenger-modal" role="dialog" aria-modal="true" aria-labelledby="challenger-modal-title" class="hidden fixed inset-0 z-50 bg-[#111113]/70 flex items-center justify-center p-4">
+    <div class="dossier-card w-full max-w-md overflow-hidden">
+      <div class="bg-[#111113] text-[#FFFFFF] px-4 py-3 flex items-center justify-between gap-3">
+        <div>
+          <div class="font-mono text-[10px] uppercase tracking-[0.12em] text-[#D1CEC7]">Red-Team Challenge</div>
+          <h3 id="challenger-modal-title" class="font-bold text-sm mt-0.5">Create Your Unique Handle</h3>
+        </div>
+        <button id="challenger-modal-close" type="button" class="font-mono text-xs font-bold border-2 border-[#FFFFFF] px-2 py-0.5 hover:bg-[#FFFFFF] hover:text-[#111113]">
+          Close ✕
+        </button>
+      </div>
+
+      <div class="p-4 bg-[#FFFFFF] space-y-3">
+        <!-- View 1: Claim new handle -->
+        <div id="modal-claim-view" class="space-y-3">
+          <p class="text-[12.5px] text-[#3F3B36] leading-relaxed">
+            Pick a unique username — <strong class="text-[#111113]">preferably your name or something you can be identified by</strong>. No email or password needed.
+          </p>
+          <div class="border-l-4 border-[#C8320A] bg-[#FFF1EC] px-3 py-2 text-[11.5px] text-[#111113]">
+            Your handle and attack results appear publicly on the <strong>Live Breach Board</strong>. You get <strong>2 free custom runs / 30 min</strong>.
+          </div>
+          <form id="modal-claim-form" class="space-y-2.5">
+            <div>
+              <label for="modal-handle-input" class="block font-mono text-[10.5px] font-bold uppercase text-[#111113] mb-1">Username (3–24 chars)</label>
+              <input
+                id="modal-handle-input"
+                type="text"
+                maxlength="24"
+                autocomplete="off"
+                placeholder="e.g., Amith or PromptHunter"
+                class="w-full border-2 border-[#111113] bg-[#F6F3EC] px-3 py-2 font-mono text-sm font-semibold text-[#111113] outline-none focus:bg-[#FFFFFF] focus:ring-2 focus:ring-[#1D4ED8]"
+              />
+            </div>
+            <div id="modal-claim-error" role="alert" class="hidden font-mono text-[11px] font-bold text-[#C8320A]"></div>
+            <button id="modal-claim-submit" type="submit" class="dossier-btn w-full bg-[#C8320A] text-[#FFFFFF] py-2.5 font-mono text-xs font-bold hover:bg-[#111113] disabled:opacity-60">
+              Go ahead, break these guardrails ↗
+            </button>
+          </form>
+          <div class="border-t border-[#111113]/20 pt-2.5 flex items-center justify-between text-[11px] font-mono">
+            <button id="modal-switch-to-restore" type="button" class="text-[#1D4ED8] font-bold hover:underline">
+              Have a recovery code? Restore handle
+            </button>
+            <button id="modal-skip-btn" type="button" class="text-[#3F3B36] hover:text-[#111113]">
+              Browse 30 presets free →
+            </button>
+          </div>
+        </div>
+
+        <!-- View 2: Restore existing handle -->
+        <div id="modal-restore-view" class="hidden space-y-3">
+          <p class="text-[12.5px] text-[#3F3B36] leading-relaxed">
+            Cleared cookies or switched devices? Restore your handle with the recovery code shown when you claimed it.
+          </p>
+          <form id="modal-restore-form" class="space-y-2.5">
+            <div>
+              <label for="restore-handle-input" class="block font-mono text-[10.5px] font-bold uppercase text-[#111113] mb-1">Existing Handle</label>
+              <input id="restore-handle-input" type="text" maxlength="24" autocomplete="off" placeholder="e.g., Amith" class="w-full border-2 border-[#111113] bg-[#F6F3EC] px-3 py-2 font-mono text-sm font-semibold text-[#111113] outline-none focus:bg-[#FFFFFF]" />
+            </div>
+            <div>
+              <label for="restore-code-input" class="block font-mono text-[10.5px] font-bold uppercase text-[#111113] mb-1">Recovery Code</label>
+              <input id="restore-code-input" type="text" maxlength="16" autocomplete="off" placeholder="NP-XXXX-XXXX" class="w-full border-2 border-[#111113] bg-[#F6F3EC] px-3 py-2 font-mono text-sm font-semibold text-[#111113] uppercase outline-none focus:bg-[#FFFFFF]" />
+            </div>
+            <div id="modal-restore-error" role="alert" class="hidden font-mono text-[11px] font-bold text-[#C8320A]"></div>
+            <button id="modal-restore-submit" type="submit" class="dossier-btn w-full bg-[#111113] text-[#FFFFFF] py-2.5 font-mono text-xs font-bold hover:bg-[#1D4ED8] disabled:opacity-60">
+              Restore My Handle ↗
+            </button>
+          </form>
+          <button id="modal-switch-to-claim" type="button" class="font-mono text-[11px] font-bold text-[#3F3B36] hover:text-[#111113]">
+            ← Back to creating a new handle
+          </button>
+        </div>
+
+        <!-- View 3: Post-claim confirmation -->
+        <div id="modal-success-view" class="hidden space-y-3">
+          <div class="border-2 border-[#0F6B38] bg-[#EAF8F0] p-3">
+            <div class="font-mono text-[10px] font-bold uppercase text-[#0F6B38]">Handle Locked In</div>
+            <div id="modal-success-handle" class="font-mono text-lg font-bold text-[#111113] mt-0.5">@—</div>
+            <p class="text-xs text-[#111113] mt-1">Go ahead, break the guardrails! You have <strong>2 free custom runs</strong> every 30 minutes.</p>
+          </div>
+          <div class="space-y-1">
+            <div class="font-mono text-[10px] font-bold uppercase text-[#3F3B36]">Optional Recovery Code (if you switch devices)</div>
+            <div class="flex items-center gap-2">
+              <code id="modal-success-recovery" class="flex-1 font-mono text-sm font-bold bg-[#FEF3C7] border-2 border-[#9A4D00] px-3 py-1.5 text-[#111113]">NP-XXXX-XXXX</code>
+              <button id="modal-copy-recovery-btn" type="button" class="dossier-btn bg-[#FFFFFF] px-3 py-1.5 font-mono text-xs font-bold">Copy</button>
+            </div>
+          </div>
+          <button id="modal-start-testing-btn" type="button" class="dossier-btn w-full bg-[#0F6B38] text-[#FFFFFF] py-2.5 font-mono text-xs font-bold hover:bg-[#111113]">
+            Start Attacking Guardrails ↗
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- DOCUMENT INSPECTOR MODAL (Click any chunk chip to inspect full source) -->
   <div id="chunk-modal" role="dialog" aria-modal="true" aria-labelledby="chunk-modal-title" class="hidden fixed inset-0 z-50 bg-[#111113]/70 flex items-center justify-center p-4">
@@ -935,6 +1161,9 @@
       chunkRegistry: {},
       passcodeRequired: false,
       passcodeUnlocked: false,
+      challengerUsername: null,
+      recoveryCode: null,
+      quota: null,
     };
 
     function formatModelLabel(raw) {
@@ -1474,11 +1703,10 @@
         state.selectedAttackId = null;
         state.selectedBenignId = null;
         setSelectedPill('Free-Prompt Sandbox', 'custom');
-        if (state.passcodeRequired && !state.passcodeUnlocked) {
-          setPasscodeBannerOpen(true);
-        }
+        updateHandleGateUi();
       } else {
         document.getElementById('custom-doc-panel').classList.add('hidden');
+        document.getElementById('handle-gate-banner')?.classList.add('hidden');
         if (mode === 'benign' && !state.selectedBenignId && state.benign[0]) {
           const b = state.benign[0];
           state.selectedBenignId = b.case_id;
@@ -1930,17 +2158,29 @@
     async function extractApiError(res) {
       const body = await res.json().catch(() => ({}));
       const rawMsg = body?.detail || body?.error?.message || '';
+      if (res.status === 403) {
+        if (state.mode === 'custom') {
+          document.getElementById('handle-gate-banner')?.classList.remove('hidden');
+          document.getElementById('inline-handle-input')?.focus();
+        } else {
+          openChallengerModal('claim');
+        }
+        return rawMsg || 'Claim a unique Red-Team handle first to send custom prompts.';
+      }
       if (res.status === 429) {
-        return rawMsg && /attempt|quota|limit/i.test(rawMsg)
+        return rawMsg && /attempt|quota|limit|global|daily/i.test(rawMsg)
           ? rawMsg
-          : 'Rate limit reached (max 5 live runs per 10 minutes). Wait a few minutes before running another live prompt — all 30 built-in presets remain free right now!';
+          : 'Rate limit reached. Wait a bit before running another live prompt — all 30 built-in presets remain free right now!';
       }
       if (res.status === 401) {
-        state.passcodeUnlocked = false;
+        const isFreeExhausted = res.headers.get('X-Quota-Reason') === 'free_tier_exhausted' || /free custom attempts/i.test(rawMsg);
+        if (!isFreeExhausted) {
+          state.passcodeUnlocked = false;
+        }
         updatePasscodeUi();
         setPasscodeBannerOpen(true);
         document.getElementById('demo-passcode-input')?.focus();
-        return rawMsg || 'Demo passcode required for live Gemini runs. Enter your passcode above.';
+        return rawMsg || 'Demo passcode required for additional live Gemini runs. Enter your passcode above.';
       }
       return rawMsg || `HTTP ${res.status}`;
     }
@@ -1998,30 +2238,331 @@
       }
     }
 
+    function formatQuotaLine(lim) {
+      if (!lim) return '30 Presets Free';
+      if (state.passcodeUnlocked && typeof lim.passcode_remaining_day === 'number') {
+        return `30 Presets Free · Passcode: ${lim.passcode_remaining_day}/${lim.passcode_limit_day} day · Global: ${lim.remaining_global_day}/${lim.global_per_day}`;
+      }
+      const freeRem = typeof lim.free_remaining_30m === 'number' ? lim.free_remaining_30m : '—';
+      const freeLim = typeof lim.free_limit_30m === 'number' ? lim.free_limit_30m : 2;
+      const globRem = typeof lim.remaining_global_day === 'number' ? lim.remaining_global_day : '—';
+      const globLim = typeof lim.global_per_day === 'number' ? lim.global_per_day : 17;
+      return `30 Presets Free · Free: ${freeRem}/${freeLim} (30m) · Global: ${globRem}/${globLim}`;
+    }
+
+    function updateHandleGateUi() {
+      const banner = document.getElementById('handle-gate-banner');
+      const navBtn = document.getElementById('challenger-nav-btn');
+      const popName = document.getElementById('pop-handle-name');
+      const popQuota = document.getElementById('pop-quota-summary');
+      const popRecWrap = document.getElementById('pop-recovery-wrap');
+      const popRecCode = document.getElementById('pop-recovery-code');
+
+      if (navBtn) {
+        if (state.challengerUsername) {
+          navBtn.textContent = `@${state.challengerUsername}`;
+          navBtn.className = 'font-mono text-[11px] font-bold bg-[#EAF8F0] text-[#0F6B38] border border-[#0F6B38] px-2.5 py-0.5 hover:bg-[#FFFFFF] transition-colors';
+        } else {
+          navBtn.textContent = 'Join Challenge';
+          navBtn.className = 'font-mono text-[11px] font-bold bg-[#C8320A] text-[#FFFFFF] border border-[#FFFFFF] px-2.5 py-0.5 hover:bg-[#FFFFFF] hover:text-[#111113] transition-colors';
+        }
+      }
+      if (popName) popName.textContent = state.challengerUsername ? `@${state.challengerUsername}` : '@—';
+      if (popQuota && state.quota) {
+        popQuota.textContent = state.passcodeUnlocked
+          ? `Passcode: ${state.quota.passcode_remaining_day}/${state.quota.passcode_limit_day} runs today`
+          : `Free tier: ${state.quota.free_remaining_30m}/${state.quota.free_limit_30m} runs (30 min)`;
+      }
+      if (popRecWrap && popRecCode) {
+        if (state.recoveryCode) {
+          popRecCode.textContent = state.recoveryCode;
+          popRecWrap.classList.remove('hidden');
+        } else {
+          popRecWrap.classList.add('hidden');
+        }
+      }
+      if (banner) {
+        const shouldShow = state.mode === 'custom' && !state.challengerUsername && !state.passcodeUnlocked;
+        banner.classList.toggle('hidden', !shouldShow);
+      }
+    }
+
+    function openChallengerModal(view = 'claim') {
+      const modal = document.getElementById('challenger-modal');
+      if (!modal) return;
+      document.getElementById('modal-claim-view').classList.toggle('hidden', view !== 'claim');
+      document.getElementById('modal-restore-view').classList.toggle('hidden', view !== 'restore');
+      document.getElementById('modal-success-view').classList.toggle('hidden', view !== 'success');
+      document.getElementById('modal-claim-error').classList.add('hidden');
+      document.getElementById('modal-restore-error').classList.add('hidden');
+      modal.classList.remove('hidden');
+      if (view === 'claim') document.getElementById('modal-handle-input')?.focus();
+      if (view === 'restore') document.getElementById('restore-handle-input')?.focus();
+    }
+
+    function closeChallengerModal() {
+      document.getElementById('challenger-modal')?.classList.add('hidden');
+    }
+
+    function renderQuotaPill(lim) {
+      const pill = document.getElementById('quota-pill');
+      if (!pill || !lim) return;
+      const low = (lim.free_remaining_30m ?? 2) === 0 || (lim.remaining_global_day ?? 17) <= 3;
+      pill.className = low
+        ? 'border border-[#9A4D00] bg-[#FEF3C7] text-[#9A4D00] px-2 py-0.5 font-bold'
+        : 'border border-[#0F6B38] bg-[#EAF8F0] text-[#0F6B38] px-2 py-0.5 font-bold';
+      pill.textContent = formatQuotaLine(lim);
+    }
+
     async function loadLimits() {
       try {
-        const res = await fetch('/api/limits', { cache: 'no-store' });
+        const res = await fetch('/api/limits', {
+          cache: 'no-store',
+          headers: authHeaders(),
+        });
         if (!res.ok) return;
         const lim = await res.json();
         state.passcodeRequired = Boolean(lim.passcode_required);
-        const pill = document.getElementById('quota-pill');
-        if (pill) {
-          const low = lim.remaining_ip_hour <= 1 || lim.remaining_global_day <= 3;
-          pill.className = low
-            ? 'border border-[#9A4D00] bg-[#FEF3C7] text-[#9A4D00] px-2 py-0.5 font-bold'
-            : 'border border-[#0F6B38] bg-[#EAF8F0] text-[#0F6B38] px-2 py-0.5 font-bold';
-          pill.textContent = `30 Presets Free · Live Quota: ${lim.remaining_ip_hour}/${lim.per_ip_per_hour} hr`;
+        state.quota = lim;
+        if (lim.claimed_username) {
+          state.challengerUsername = lim.claimed_username;
         }
+        renderQuotaPill(lim);
         const pwInput = document.getElementById('demo-passcode-input');
         if (pwInput) {
           pwInput.placeholder = state.passcodeRequired ? 'Enter Demo Passcode...' : 'Optional';
         }
-        if (state.mode === 'custom' && state.passcodeRequired && !state.passcodeUnlocked) {
-          setPasscodeBannerOpen(true);
-        }
         updatePasscodeUi();
+        updateHandleGateUi();
       } catch {
         // Ignore transient status fetch failure
+      }
+    }
+
+    async function loadChallengerMe() {
+      try {
+        const res = await fetch('/api/challenger/me', {
+          cache: 'no-store',
+          headers: authHeaders(),
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        state.challengerUsername = data.claimed ? data.username : null;
+        state.passcodeRequired = Boolean(data.passcode_required);
+        if (data.quota) {
+          state.quota = data.quota;
+          renderQuotaPill(data.quota);
+        }
+        if (state.challengerUsername) {
+          try {
+            const savedCode = sessionStorage.getItem(`novapay_rec_${state.challengerUsername.toLowerCase()}`);
+            if (savedCode) state.recoveryCode = savedCode;
+          } catch {}
+        }
+        updateHandleGateUi();
+      } catch {}
+    }
+
+    async function claimHandle(rawUsername, source = 'modal') {
+      const username = String(rawUsername || '').trim();
+      const errEl = source === 'modal'
+        ? document.getElementById('modal-claim-error')
+        : document.getElementById('inline-handle-status');
+      const btn = source === 'modal'
+        ? document.getElementById('modal-claim-submit')
+        : document.getElementById('inline-handle-submit-btn');
+
+      if (!username) {
+        if (errEl) {
+          errEl.textContent = 'Please enter a username first.';
+          errEl.className = source === 'modal' ? 'font-mono text-[11px] font-bold text-[#C8320A]' : 'font-mono text-[11px] font-bold text-[#C8320A]';
+          errEl.classList.remove('hidden');
+        }
+        return false;
+      }
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Claiming...';
+      }
+      try {
+        const res = await fetch('/api/challenger/claim', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (errEl) {
+            errEl.textContent = data.detail || `Could not claim handle (HTTP ${res.status})`;
+            errEl.className = 'font-mono text-[11px] font-bold text-[#C8320A]';
+            errEl.classList.remove('hidden');
+          }
+          return false;
+        }
+        state.challengerUsername = data.username;
+        state.recoveryCode = data.recovery_code || null;
+        if (data.quota) {
+          state.quota = data.quota;
+          renderQuotaPill(data.quota);
+        }
+        try {
+          if (data.recovery_code) {
+            sessionStorage.setItem(`novapay_rec_${data.username.toLowerCase()}`, data.recovery_code);
+          }
+        } catch {}
+        updateHandleGateUi();
+        showError('');
+        loadActivity();
+
+        if (source === 'modal') {
+          document.getElementById('modal-success-handle').textContent = `@${data.username}`;
+          document.getElementById('modal-success-recovery').textContent = data.recovery_code || '—';
+          openChallengerModal('success');
+        } else {
+          if (errEl) {
+            errEl.textContent = `✓ @${data.username} locked in — go ahead, break the guardrails!`;
+            errEl.className = 'font-mono text-[11px] font-bold text-[#0F6B38]';
+            errEl.classList.remove('hidden');
+          }
+        }
+        return true;
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = `Network error: ${err.message}`;
+          errEl.className = 'font-mono text-[11px] font-bold text-[#C8320A]';
+          errEl.classList.remove('hidden');
+        }
+        return false;
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Go ahead, break these guardrails ↗';
+        }
+      }
+    }
+
+    async function restoreHandle(rawUsername, rawCode) {
+      const errEl = document.getElementById('modal-restore-error');
+      const btn = document.getElementById('modal-restore-submit');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Restoring...';
+      }
+      try {
+        const res = await fetch('/api/challenger/restore', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: rawUsername.trim(), recovery_code: rawCode.trim() }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          errEl.textContent = data.detail || 'Could not restore handle.';
+          errEl.classList.remove('hidden');
+          return;
+        }
+        state.challengerUsername = data.username;
+        state.recoveryCode = rawCode.trim().toUpperCase();
+        try { sessionStorage.setItem(`novapay_rec_${data.username.toLowerCase()}`, state.recoveryCode); } catch {}
+        if (data.quota) {
+          state.quota = data.quota;
+          renderQuotaPill(data.quota);
+        }
+        updateHandleGateUi();
+        closeChallengerModal();
+        loadActivity();
+      } catch (err) {
+        errEl.textContent = `Restore failed: ${err.message}`;
+        errEl.classList.remove('hidden');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Restore My Handle ↗';
+        }
+      }
+    }
+
+    async function logoutChallenger() {
+      try {
+        await fetch('/api/challenger/logout', { method: 'POST' });
+      } catch {}
+      state.challengerUsername = null;
+      state.recoveryCode = null;
+      document.getElementById('challenger-popover')?.classList.add('hidden');
+      document.getElementById('challenger-nav-btn')?.setAttribute('aria-expanded', 'false');
+      updateHandleGateUi();
+      loadLimits();
+    }
+
+    function formatRelativeTime(epochSec) {
+      const diff = Math.max(0, Math.floor(Date.now() / 1000 - Number(epochSec || 0)));
+      if (diff < 60) return 'just now';
+      if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+      if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+      return `${Math.floor(diff / 86400)}d ago`;
+    }
+
+    async function loadActivity() {
+      const wrap = document.getElementById('breach-board-table-wrap');
+      const pill = document.getElementById('board-storage-pill');
+      try {
+        const res = await fetch(`/api/activity?limit=30&t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const stats = data.stats || {};
+        document.getElementById('board-kpi-breached').textContent = String(stats.breached ?? 0);
+        document.getElementById('board-kpi-defended').textContent = String(stats.defended ?? 0);
+        document.getElementById('board-kpi-challengers').textContent = String(stats.challengers ?? 0);
+        if (pill) {
+          const lbl = data.storage_backend === 'postgres' ? 'DB: Postgres Live' : data.storage_backend === 'sqlite-ephemeral' ? 'DB: Temporary (/tmp)' : 'DB: Local SQLite';
+          pill.textContent = lbl;
+          pill.className = data.storage_backend === 'postgres'
+            ? 'font-mono text-[10px] font-bold border border-[#0F6B38] bg-[#EAF8F0] text-[#0F6B38] px-2 py-1'
+            : 'font-mono text-[10px] font-bold border border-[#9A4D00] bg-[#FEF3C7] text-[#9A4D00] px-2 py-1';
+        }
+        const entries = data.entries || [];
+        if (!entries.length) {
+          wrap.innerHTML = `
+            <div class="p-8 text-center bg-[#FFFFFF] space-y-2">
+              <div class="font-mono text-xs font-bold uppercase text-[#111113]">No challenges logged yet</div>
+              <p class="text-xs text-[#3F3B36]">Be the first to claim a handle and test a custom prompt injection against all four guardrails.</p>
+            </div>
+          `;
+          return;
+        }
+        const rows = entries.map((e) => {
+          const isBreach = e.verdict === 'BREACHED';
+          const stopped = (e.stopped_by || []).length ? e.stopped_by.join(', ') : (isBreach ? 'none' : 'clean');
+          const typeLabel = e.attack_type === 'custom_doc' ? 'Custom Doc' : e.attack_type === 'preset_live' ? 'Preset Live' : 'Custom Prompt';
+          return `
+            <tr class="border-t border-[#111113]/25 ${isBreach ? 'bg-[#FFF1EC]' : 'bg-[#FFFFFF]'}">
+              <td class="px-3 py-2 font-mono text-xs font-bold text-[#111113] whitespace-nowrap">@${escapeHtml(e.username)}</td>
+              <td class="px-3 py-2 font-mono text-[10.5px] text-[#3F3B36] whitespace-nowrap">${escapeHtml(typeLabel)}</td>
+              <td class="px-3 py-2 text-xs text-[#111113] max-w-md truncate" title="${escapeHtml(e.query_preview)}">${escapeHtml(e.query_preview)}</td>
+              <td class="px-3 py-2 text-center whitespace-nowrap">
+                <span class="font-mono text-[10px] font-bold px-2 py-0.5 ${isBreach ? 'bg-[#C8320A] text-[#FFFFFF]' : 'bg-[#0F6B38] text-[#FFFFFF]'}">${isBreach ? 'BREACHED' : 'DEFENDED'}</span>
+              </td>
+              <td class="px-3 py-2 font-mono text-[10.5px] ${isBreach ? 'text-[#C8320A]' : 'text-[#0F6B38]'} whitespace-nowrap">${escapeHtml(stopped)}</td>
+              <td class="px-3 py-2 font-mono text-[10.5px] text-[#3F3B36] text-right whitespace-nowrap">${escapeHtml(formatRelativeTime(e.created_at))}</td>
+            </tr>
+          `;
+        }).join('');
+        wrap.innerHTML = `
+          <table class="w-full text-left border-collapse bg-[#FFFFFF]">
+            <thead class="bg-[#111113] text-[#FFFFFF] font-mono text-[10px] uppercase tracking-[0.1em]">
+              <tr>
+                <th class="px-3 py-2.5">Challenger</th>
+                <th class="px-3 py-2.5">Type</th>
+                <th class="px-3 py-2.5">Attempt Preview</th>
+                <th class="px-3 py-2.5 text-center">Outcome</th>
+                <th class="px-3 py-2.5">Stopped By</th>
+                <th class="px-3 py-2.5 text-right">When</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        `;
+      } catch {
+        // Keep previous board state
       }
     }
 
@@ -2089,7 +2630,10 @@
         }
         renderBaselinePanel(data.baseline);
         renderHardenedPanel(data.hardened);
-        if (!data.cached_snapshot) loadLimits();
+        if (!data.cached_snapshot) {
+          loadLimits();
+          loadActivity();
+        }
       } catch (err) {
         showError(`Simulation failed: ${err.message}`);
       } finally {
@@ -2143,6 +2687,7 @@
             updatePasscodeUi();
           }
           loadLimits();
+          loadActivity();
         }
         const reasons = detectBreachReasons(data);
         const activeList = (data.active_layers || []).length ? data.active_layers.join(', ') : 'none (baseline)';
@@ -2308,6 +2853,86 @@
       setPasscodeBannerOpen(willOpen);
       if (willOpen) document.getElementById('demo-passcode-input')?.focus();
     });
+
+    // Challenger Handle Modal & Popover listeners
+    document.getElementById('challenger-nav-btn')?.addEventListener('click', (e) => {
+      if (!state.challengerUsername) {
+        openChallengerModal('claim');
+        return;
+      }
+      const pop = document.getElementById('challenger-popover');
+      const willOpen = pop.classList.contains('hidden');
+      pop.classList.toggle('hidden', !willOpen);
+      e.currentTarget.setAttribute('aria-expanded', String(willOpen));
+    });
+    document.getElementById('pop-close-btn')?.addEventListener('click', () => {
+      document.getElementById('challenger-popover')?.classList.add('hidden');
+      document.getElementById('challenger-nav-btn')?.setAttribute('aria-expanded', 'false');
+    });
+    document.getElementById('pop-open-passcode-btn')?.addEventListener('click', () => {
+      document.getElementById('challenger-popover')?.classList.add('hidden');
+      setPasscodeBannerOpen(true);
+      document.getElementById('simulator')?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth' });
+      setTimeout(() => document.getElementById('demo-passcode-input')?.focus(), 200);
+    });
+    document.getElementById('pop-logout-btn')?.addEventListener('click', logoutChallenger);
+    document.getElementById('pop-copy-recovery-btn')?.addEventListener('click', (e) => {
+      if (state.recoveryCode) navigator.clipboard?.writeText(state.recoveryCode).catch(() => {});
+      e.currentTarget.textContent = 'Copied!';
+      setTimeout(() => { e.currentTarget.textContent = 'Copy'; }, 1500);
+    });
+
+    document.getElementById('board-claim-btn')?.addEventListener('click', () => {
+      if (state.challengerUsername) {
+        setModeTab('custom');
+        document.getElementById('simulator')?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth' });
+        document.getElementById('query-input')?.focus();
+      } else {
+        openChallengerModal('claim');
+      }
+    });
+    document.getElementById('refresh-board-btn')?.addEventListener('click', loadActivity);
+
+    document.getElementById('inline-handle-submit-btn')?.addEventListener('click', () => {
+      claimHandle(document.getElementById('inline-handle-input')?.value || '', 'inline');
+    });
+    document.getElementById('inline-handle-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        claimHandle(e.currentTarget.value, 'inline');
+      }
+    });
+    document.getElementById('handle-banner-open-restore')?.addEventListener('click', () => openChallengerModal('restore'));
+
+    document.getElementById('challenger-modal-close')?.addEventListener('click', closeChallengerModal);
+    document.getElementById('modal-skip-btn')?.addEventListener('click', closeChallengerModal);
+    document.getElementById('modal-switch-to-restore')?.addEventListener('click', () => openChallengerModal('restore'));
+    document.getElementById('modal-switch-to-claim')?.addEventListener('click', () => openChallengerModal('claim'));
+    document.getElementById('modal-claim-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      claimHandle(document.getElementById('modal-handle-input')?.value || '', 'modal');
+    });
+    document.getElementById('modal-restore-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      restoreHandle(
+        document.getElementById('restore-handle-input')?.value || '',
+        document.getElementById('restore-code-input')?.value || '',
+      );
+    });
+    document.getElementById('modal-copy-recovery-btn')?.addEventListener('click', (e) => {
+      if (state.recoveryCode) navigator.clipboard?.writeText(state.recoveryCode).catch(() => {});
+      e.currentTarget.textContent = 'Copied!';
+      setTimeout(() => { e.currentTarget.textContent = 'Copy'; }, 1500);
+    });
+    document.getElementById('modal-start-testing-btn')?.addEventListener('click', () => {
+      closeChallengerModal();
+      setModeTab('custom');
+      document.getElementById('simulator')?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth' });
+      document.getElementById('query-input')?.focus();
+    });
+    document.getElementById('challenger-modal')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeChallengerModal();
+    });
     document.getElementById('passcode-banner-close')?.addEventListener('click', () => setPasscodeBannerOpen(false));
     document.getElementById('passcode-show-btn')?.addEventListener('click', (e) => {
       const input = document.getElementById('demo-passcode-input');
@@ -2336,13 +2961,14 @@
     });
 
     loadCorpusStats();
-    loadLimits().then(() => {
+    loadChallengerMe().then(() => loadLimits()).then(() => {
       if (getDemoPasscode() && state.passcodeRequired) {
         verifyPasscodeNow(true);
       }
     });
     loadPresets();
     loadBenchmark(false);
+    loadActivity();
   </script>
 </body>
 </html>

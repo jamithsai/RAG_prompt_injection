@@ -16,6 +16,10 @@ env/
 
 # Local caches & vector stores
 vector_store/
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
 
 # Benchmark raw traces (keep curated latest summary for Vercel deploy)
 results/*.jsonl
