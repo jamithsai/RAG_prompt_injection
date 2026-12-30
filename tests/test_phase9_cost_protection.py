@@ -220,3 +220,42 @@ def test_layer_d_passcode_gates_live_endpoints_only(monkeypatch: pytest.MonkeyPa
     )
     assert resp_ok.baseline.error is None
     assert llm.calls == 2
+
+
+def test_verify_passcode_endpoint_and_bruteforce_throttle(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEMO_ACCESS_CODE", "judge-unlock-2026")
+    llm = _CountingLLM()
+    app = create_app(bot=RAGBot(retriever=_FakeRetriever(), llm_client=llm), root_dir=ROOT)
+    vp_ep = _ep(app, "/api/verify-passcode", "POST")
+    limits_ep = _ep(app, "/api/limits", "GET")
+
+    # Missing / wrong -> 401
+    with pytest.raises(HTTPException) as exc_miss:
+        asyncio.run(vp_ep(_fake_request("198.51.100.5")))
+    assert exc_miss.value.status_code == 401
+
+    with pytest.raises(HTTPException) as exc_wrong:
+        asyncio.run(vp_ep(_fake_request("198.51.100.5", {"X-Demo-Passcode": "nope"})))
+    assert exc_wrong.value.status_code == 401
+
+    # Valid -> 200 and consumes 0 live quota / 0 LLM calls
+    ok_resp = asyncio.run(
+        vp_ep(_fake_request("198.51.100.5", {"X-Demo-Passcode": "judge-unlock-2026"}))
+    )
+    ok_json = json.loads(ok_resp.body.decode("utf-8"))
+    assert ok_json == {"valid": True, "passcode_required": True}
+    assert llm.calls == 0
+
+    lim = json.loads(asyncio.run(limits_ep(_fake_request("198.51.100.5"))).body.decode("utf-8"))
+    assert lim["remaining_ip_hour"] == lim["per_ip_per_hour"]
+
+    # Brute-force throttle: 10 failed attempts -> 11th returns 429
+    for _ in range(10):
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(vp_ep(_fake_request("198.51.100.99", {"X-Demo-Passcode": "bad"})))
+        assert e.value.status_code == 401
+
+    with pytest.raises(HTTPException) as e_429:
+        asyncio.run(vp_ep(_fake_request("198.51.100.99", {"X-Demo-Passcode": "bad"})))
+    assert e_429.value.status_code == 429
+    assert e_429.value.headers and "Retry-After" in e_429.value.headers

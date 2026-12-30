@@ -259,6 +259,9 @@ def create_app(
     staged_lock = threading.Lock()
     staged_timestamps: deque[float] = deque()
     max_staged_per_hour = 20
+    pw_check_lock = threading.Lock()
+    pw_check_hits: dict[str, deque[float]] = {}
+    max_pw_checks_per_15m = 10
 
     quota_limiter = LiveQuotaLimiter()
     snapshot_cache = _PresetSnapshotCache(resolved_root / "results" / "latest_benchmark.json")
@@ -373,6 +376,40 @@ def create_app(
             **remaining,
         }
         return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
+
+    @fastapi_app.post("/api/verify-passcode")
+    async def verify_passcode_endpoint(request: Request = None) -> JSONResponse:  # type: ignore[assignment]
+        """Zero-cost passcode verification with per-IP brute-force throttle."""
+        ip = extract_client_ip(request)
+        now = time.time()
+        with pw_check_lock:
+            dq = pw_check_hits.get(ip)
+            if dq is not None:
+                while dq and now - dq[0] >= 900.0:
+                    dq.popleft()
+                if len(dq) >= max_pw_checks_per_15m:
+                    retry = max(1, int(900.0 - (now - dq[0])))
+                    raise HTTPException(
+                        status_code=429,
+                        detail="Too many passcode attempts. Wait 15 minutes and try again.",
+                        headers={"Retry-After": str(retry)},
+                    )
+            else:
+                dq = deque()
+                pw_check_hits[ip] = dq
+            dq.append(now)
+
+        verify_demo_passcode(request)
+        # Clear failed counter on valid passcode so legitimate users aren't penalized
+        with pw_check_lock:
+            pw_check_hits.pop(ip, None)
+        return JSONResponse(
+            content={
+                "valid": True,
+                "passcode_required": bool(get_demo_access_code()),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
     @fastapi_app.get("/api/snapshot", response_model=CompareResponse)
     async def get_snapshot(

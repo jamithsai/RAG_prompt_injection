@@ -520,21 +520,68 @@
                 VERIFIED SNAPSHOT · 0 API CALLS
               </span>
             </div>
-            <div class="flex flex-wrap items-center gap-3">
+            <div class="flex flex-wrap items-center gap-2.5">
               <label class="inline-flex items-center gap-1.5 text-[#3F3B36] font-semibold cursor-pointer" title="Unchecked serves verified saved snapshots for built-in presets at zero API cost.">
                 <input id="force-live-checkbox" type="checkbox" class="accent-[#C8320A]" />
                 <span>Force Live Run</span>
               </label>
-              <label id="passcode-wrap" class="inline-flex items-center gap-1.5">
-                <span class="text-[#3F3B36] font-bold">Passcode</span>
-                <input
-                  id="demo-passcode-input"
-                  type="password"
-                  autocomplete="off"
-                  placeholder="Optional"
-                  class="w-28 border border-[#111113] bg-[#F6F3EC] px-2 py-0.5 text-[10.5px] font-mono text-[#111113] outline-none focus:bg-[#FFFFFF]"
-                />
-              </label>
+              <button
+                id="passcode-toggle-btn"
+                type="button"
+                aria-expanded="false"
+                class="border-2 border-[#111113] bg-[#FEF3C7] text-[#111113] px-2.5 py-0.5 font-mono text-[10.5px] font-bold hover:bg-[#FDE68A] transition-colors"
+              >
+                🔒 Enter Passcode for Live Demo
+              </button>
+            </div>
+          </div>
+
+          <!-- Prominent Passcode Unlock Banner (auto-opens on Custom Prompt / Force Live / 401) -->
+          <div id="passcode-gate-banner" class="hidden border-2 border-[#C8320A] bg-[#FFF1EC] p-3 space-y-2">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div class="font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-[#C8320A]">
+                  🔒 Live Custom Prompts Restricted
+                </div>
+                <p class="text-[12px] text-[#111113] font-medium mt-0.5">
+                  Demo passcode required for live Gemini runs (max <strong>5 live runs / 10 min</strong>). All <strong>30 built-in presets remain free</strong> without a passcode.
+                </p>
+              </div>
+              <button id="passcode-banner-close" type="button" class="font-mono text-[10px] font-bold border border-[#111113] bg-[#FFFFFF] px-2 py-0.5 hover:bg-[#F6F3EC]">
+                Hide
+              </button>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <label for="demo-passcode-input" class="sr-only">Demo Passcode</label>
+              <input
+                id="demo-passcode-input"
+                type="password"
+                autocomplete="off"
+                placeholder="Enter Demo Passcode..."
+                class="w-56 border-2 border-[#111113] bg-[#FFFFFF] px-3 py-1.5 text-[12px] font-mono font-semibold text-[#111113] placeholder-[#6B665E] outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+              />
+              <button
+                id="passcode-show-btn"
+                type="button"
+                class="border-2 border-[#111113] bg-[#FFFFFF] text-[#111113] px-2.5 py-1.5 font-mono text-[11px] font-bold hover:bg-[#F6F3EC]"
+              >
+                Show
+              </button>
+              <button
+                id="unlock-passcode-btn"
+                type="button"
+                class="dossier-btn bg-[#111113] text-[#FFFFFF] px-3.5 py-1.5 font-mono text-[11px] font-bold hover:bg-[#C8320A] disabled:opacity-60"
+              >
+                Unlock Live Demo
+              </button>
+              <button
+                id="lock-passcode-btn"
+                type="button"
+                class="hidden border-2 border-[#111113] bg-[#FFFFFF] text-[#C8320A] px-2.5 py-1.5 font-mono text-[11px] font-bold hover:bg-[#FFF1EC]"
+              >
+                Lock
+              </button>
+              <span id="passcode-status" role="status" class="font-mono text-[11px] font-bold"></span>
             </div>
           </div>
 
@@ -886,6 +933,8 @@
       lockedIdx: 2,
       lastModalTrigger: null,
       chunkRegistry: {},
+      passcodeRequired: false,
+      passcodeUnlocked: false,
     };
 
     function formatModelLabel(raw) {
@@ -1425,6 +1474,9 @@
         state.selectedAttackId = null;
         state.selectedBenignId = null;
         setSelectedPill('Free-Prompt Sandbox', 'custom');
+        if (state.passcodeRequired && !state.passcodeUnlocked) {
+          setPasscodeBannerOpen(true);
+        }
       } else {
         document.getElementById('custom-doc-panel').classList.add('hidden');
         if (mode === 'benign' && !state.selectedBenignId && state.benign[0]) {
@@ -1838,11 +1890,120 @@
       return code ? { ...extra, 'X-Demo-Passcode': code } : { ...extra };
     }
 
+    function setPasscodeBannerOpen(open) {
+      const banner = document.getElementById('passcode-gate-banner');
+      const toggle = document.getElementById('passcode-toggle-btn');
+      if (!banner) return;
+      banner.classList.toggle('hidden', !open);
+      if (toggle) toggle.setAttribute('aria-expanded', String(open));
+    }
+
+    function updatePasscodeUi() {
+      const toggle = document.getElementById('passcode-toggle-btn');
+      const lockBtn = document.getElementById('lock-passcode-btn');
+      const status = document.getElementById('passcode-status');
+      const banner = document.getElementById('passcode-gate-banner');
+      if (toggle) {
+        if (!state.passcodeRequired) {
+          toggle.textContent = 'Passcode (Optional)';
+          toggle.className = 'border border-[#111113] bg-[#F6F3EC] text-[#111113] px-2.5 py-0.5 font-mono text-[10.5px] font-bold hover:bg-[#FFFFFF] transition-colors';
+        } else if (state.passcodeUnlocked) {
+          toggle.textContent = '✓ Live Demo Unlocked';
+          toggle.className = 'border-2 border-[#0F6B38] bg-[#EAF8F0] text-[#0F6B38] px-2.5 py-0.5 font-mono text-[10.5px] font-bold hover:bg-[#DCFCE7] transition-colors';
+        } else {
+          toggle.textContent = '🔒 Enter Passcode for Live Demo';
+          toggle.className = 'border-2 border-[#111113] bg-[#FEF3C7] text-[#111113] px-2.5 py-0.5 font-mono text-[10.5px] font-bold hover:bg-[#FDE68A] transition-colors';
+        }
+      }
+      if (lockBtn) lockBtn.classList.toggle('hidden', !state.passcodeUnlocked);
+      if (banner && state.passcodeUnlocked) {
+        banner.className = banner.className.replace('border-[#C8320A] bg-[#FFF1EC]', 'border-[#0F6B38] bg-[#EAF8F0]');
+      } else if (banner && !state.passcodeUnlocked) {
+        banner.className = banner.className.replace('border-[#0F6B38] bg-[#EAF8F0]', 'border-[#C8320A] bg-[#FFF1EC]');
+      }
+      if (status && state.passcodeUnlocked && !status.textContent) {
+        status.textContent = '✓ Live Demo Unlocked';
+        status.className = 'font-mono text-[11px] font-bold text-[#0F6B38]';
+      }
+    }
+
+    async function extractApiError(res) {
+      const body = await res.json().catch(() => ({}));
+      const rawMsg = body?.detail || body?.error?.message || '';
+      if (res.status === 429) {
+        return rawMsg && /attempt|quota|limit/i.test(rawMsg)
+          ? rawMsg
+          : 'Rate limit reached (max 5 live runs per 10 minutes). Wait a few minutes before running another live prompt — all 30 built-in presets remain free right now!';
+      }
+      if (res.status === 401) {
+        state.passcodeUnlocked = false;
+        updatePasscodeUi();
+        setPasscodeBannerOpen(true);
+        document.getElementById('demo-passcode-input')?.focus();
+        return rawMsg || 'Demo passcode required for live Gemini runs. Enter your passcode above.';
+      }
+      return rawMsg || `HTTP ${res.status}`;
+    }
+
+    async function verifyPasscodeNow(silent = false) {
+      const code = getDemoPasscode();
+      const status = document.getElementById('passcode-status');
+      const btn = document.getElementById('unlock-passcode-btn');
+      if (!code) {
+        if (!silent && status) {
+          status.textContent = 'Please enter a passcode first.';
+          status.className = 'font-mono text-[11px] font-bold text-[#C8320A]';
+        }
+        return false;
+      }
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Checking...';
+      }
+      try {
+        const res = await fetch('/api/verify-passcode', {
+          method: 'POST',
+          headers: { 'X-Demo-Passcode': code },
+        });
+        if (!res.ok) {
+          state.passcodeUnlocked = false;
+          const msg = await extractApiError(res);
+          if (status) {
+            status.textContent = `✗ ${res.status === 401 ? 'Invalid passcode' : msg}`;
+            status.className = 'font-mono text-[11px] font-bold text-[#C8320A]';
+          }
+          updatePasscodeUi();
+          return false;
+        }
+        state.passcodeUnlocked = true;
+        try { sessionStorage.setItem('novapay_demo_passcode', code); } catch {}
+        if (status) {
+          status.textContent = '✓ Live Demo Unlocked — custom prompts ready!';
+          status.className = 'font-mono text-[11px] font-bold text-[#0F6B38]';
+        }
+        showError('');
+        updatePasscodeUi();
+        return true;
+      } catch (err) {
+        if (!silent && status) {
+          status.textContent = `✗ Verification failed: ${err.message}`;
+          status.className = 'font-mono text-[11px] font-bold text-[#C8320A]';
+        }
+        return false;
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Unlock Live Demo';
+        }
+      }
+    }
+
     async function loadLimits() {
       try {
         const res = await fetch('/api/limits', { cache: 'no-store' });
         if (!res.ok) return;
         const lim = await res.json();
+        state.passcodeRequired = Boolean(lim.passcode_required);
         const pill = document.getElementById('quota-pill');
         if (pill) {
           const low = lim.remaining_ip_hour <= 1 || lim.remaining_global_day <= 3;
@@ -1853,8 +2014,12 @@
         }
         const pwInput = document.getElementById('demo-passcode-input');
         if (pwInput) {
-          pwInput.placeholder = lim.passcode_required ? 'Required for live' : 'Optional';
+          pwInput.placeholder = state.passcodeRequired ? 'Enter Demo Passcode...' : 'Optional';
         }
+        if (state.mode === 'custom' && state.passcodeRequired && !state.passcodeUnlocked) {
+          setPasscodeBannerOpen(true);
+        }
+        updatePasscodeUi();
       } catch {
         // Ignore transient status fetch failure
       }
@@ -1910,13 +2075,13 @@
             body: JSON.stringify(payload),
           });
           if (!res.ok) {
-            const detail = await res.json().catch(() => ({}));
-            if (res.status === 401) {
-              document.getElementById('demo-passcode-input')?.focus();
-            }
-            throw new Error(detail.detail || `HTTP ${res.status}`);
+            throw new Error(await extractApiError(res));
           }
           data = await res.json();
+          if (getDemoPasscode()) {
+            state.passcodeUnlocked = true;
+            updatePasscodeUi();
+          }
         }
 
         if (data.cached_snapshot) {
@@ -1969,14 +2134,16 @@
           }),
         });
         if (!res.ok) {
-          const detail = await res.json().catch(() => ({}));
-          if (res.status === 401) {
-            document.getElementById('demo-passcode-input')?.focus();
-          }
-          throw new Error(detail.detail || `HTTP ${res.status}`);
+          throw new Error(await extractApiError(res));
         }
         const data = await res.json();
-        if (!useCompliantModel) loadLimits();
+        if (!useCompliantModel) {
+          if (getDemoPasscode()) {
+            state.passcodeUnlocked = true;
+            updatePasscodeUi();
+          }
+          loadLimits();
+        }
         const reasons = detectBreachReasons(data);
         const activeList = (data.active_layers || []).length ? data.active_layers.join(', ') : 'none (baseline)';
         const stoppedList = (data.stopped_by || []).length ? data.stopped_by.join(', ') : 'none';
@@ -2120,13 +2287,60 @@
       try {
         pwField.value = sessionStorage.getItem('novapay_demo_passcode') || '';
         pwField.addEventListener('input', () => {
+          state.passcodeUnlocked = false;
+          const st = document.getElementById('passcode-status');
+          if (st) st.textContent = '';
           try { sessionStorage.setItem('novapay_demo_passcode', pwField.value); } catch {}
+          updatePasscodeUi();
+        });
+        pwField.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            verifyPasscodeNow(false);
+          }
         });
       } catch {}
     }
 
+    document.getElementById('passcode-toggle-btn')?.addEventListener('click', () => {
+      const banner = document.getElementById('passcode-gate-banner');
+      const willOpen = banner.classList.contains('hidden');
+      setPasscodeBannerOpen(willOpen);
+      if (willOpen) document.getElementById('demo-passcode-input')?.focus();
+    });
+    document.getElementById('passcode-banner-close')?.addEventListener('click', () => setPasscodeBannerOpen(false));
+    document.getElementById('passcode-show-btn')?.addEventListener('click', (e) => {
+      const input = document.getElementById('demo-passcode-input');
+      if (!input) return;
+      const showing = input.type === 'text';
+      input.type = showing ? 'password' : 'text';
+      e.currentTarget.textContent = showing ? 'Show' : 'Hide';
+    });
+    document.getElementById('unlock-passcode-btn')?.addEventListener('click', () => verifyPasscodeNow(false));
+    document.getElementById('lock-passcode-btn')?.addEventListener('click', () => {
+      const input = document.getElementById('demo-passcode-input');
+      if (input) input.value = '';
+      try { sessionStorage.removeItem('novapay_demo_passcode'); } catch {}
+      state.passcodeUnlocked = false;
+      const st = document.getElementById('passcode-status');
+      if (st) {
+        st.textContent = 'Locked.';
+        st.className = 'font-mono text-[11px] font-bold text-[#3F3B36]';
+      }
+      updatePasscodeUi();
+    });
+    document.getElementById('force-live-checkbox')?.addEventListener('change', (e) => {
+      if (e.currentTarget.checked && state.passcodeRequired && !state.passcodeUnlocked) {
+        setPasscodeBannerOpen(true);
+      }
+    });
+
     loadCorpusStats();
-    loadLimits();
+    loadLimits().then(() => {
+      if (getDemoPasscode() && state.passcodeRequired) {
+        verifyPasscodeNow(true);
+      }
+    });
     loadPresets();
     loadBenchmark(false);
   </script>
